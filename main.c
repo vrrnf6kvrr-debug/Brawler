@@ -1,53 +1,70 @@
 #include <gba.h>
+#include "sprites.h"
 
 #define SCREEN_W 240
 #define SCREEN_H 160
+#define NUM_CHARS 10
 
-// Farben (RGB15)
-#define COL_BG      0x0000
-#define COL_PLAT    0x03E0  // Grün
-#define COL_P1      0x001F  // Rot
-#define COL_P2      0x7C00  // Blau
-#define COL_WHITE   0x7FFF
-#define COL_YELLOW  0x03FF
-#define COL_GRAY    0x4210
+#define POSE_IDLE     0
+#define POSE_RUN      1
+#define POSE_JUMP     2
+#define POSE_CROUCH   3
+#define POSE_PUNCH    4
+#define POSE_KICK     5
+#define POSE_ROLL     6
+#define POSE_SPECIAL  7
+#define POSE_HURT     8
+#define POSE_WIN      9
 
-// Spielzustände
 typedef enum { STATE_MENU, STATE_SELECT, STATE_STAGE, STATE_FIGHT, STATE_RESULT } GameState;
 
-// Charakterdaten
 typedef struct {
     const char* name;
-    u16 color;
+    u16 projColor;
     int speed;
     int jump;
 } Character;
 
-static const Character chars[4] = {
-    {"Blaze", 0x001F, 2, 5},
-    {"Frost", 0x7C00, 2, 6},
-    {"Leaf",  0x03E0, 3, 4},
-    {"Bolt",  0x03FF, 3, 5},
+static const Character chars[NUM_CHARS] = {
+    {"Frank",  RGB5(10, 31, 10), 2, 6},
+    {"Cyborg", RGB5(31, 26, 4),  3, 6},
+    {"Wolf",   RGB5(12, 28, 31), 4, 7},
+    {"Drac",   RGB5(31, 4, 6),   3, 7},
+    {"Hero",   RGB5(31, 28, 4),  3, 6},
+    {"Zorg",   RGB5(8, 31, 8),   3, 6},
+    {"Ryu",    RGB5(8, 24, 31),  3, 6},
+    {"Ork",    RGB5(26, 20, 8),  2, 5},
+    {"Mage",   RGB5(24, 10, 31), 2, 6},
+    {"Knight", RGB5(31, 22, 6),  2, 5},
 };
 
-// Plattform
 typedef struct { int x, y, w, h; } Platform;
-
-// 4 Plattformen pro Level
 static Platform platforms[4];
 
-// Spieler
 typedef struct {
+    int active;
+    int x, y, vx;
+    u16 color;
+    int owner;
+} Projectile;
+
+static Projectile projs[6];
+
+typedef struct {
+    int charIdx;
     int x, y, w, h;
     int vx, vy;
     int onGround;
     int facing;
     int lives;
     int attackTimer;
+    int attackType;
+    int specialTimer;
     int invuln;
     int isCPU;
     int aiTimer;
-    u16 color;
+    int animTick;
+    u16 projColor;
     int speed, jump;
 } Player;
 
@@ -56,8 +73,11 @@ static int selectedChar[2] = {0, 1};
 static GameState state = STATE_MENU;
 static u32 frameCounter = 0;
 
-// ---------- Hilfsfunktionen ----------
-static void drawRect(int x, int y, int w, int h, u16 color) {
+static u16* frontBuffer = (u16*)0x06000000;
+static u16* backBuffer  = (u16*)0x0600A000;
+static u16 bgBuffer[SCREEN_W * SCREEN_H];
+
+static inline void drawRectMode3(u16* dstBuf, int x, int y, int w, int h, u16 color) {
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
     if (x + w > SCREEN_W) w = SCREEN_W - x;
@@ -65,103 +85,128 @@ static void drawRect(int x, int y, int w, int h, u16 color) {
     if (w <= 0 || h <= 0) return;
 
     for (int row = 0; row < h; row++) {
-        volatile u16* dst = (volatile u16*)0x06000000 + (y + row) * SCREEN_W + x;
+        u16* dst = dstBuf + (y + row) * SCREEN_W + x;
         for (int col = 0; col < w; col++) dst[col] = color;
     }
 }
 
-static void clearScreen(u16 color) {
-    drawRect(0, 0, SCREEN_W, SCREEN_H, color);
+static void drawSprite32(u16* dstBuf, int charIdx, int pose, int x, int y, int facing) {
+    const u16* data = allSprites[charIdx][pose];
+
+    for (int row = 0; row < SPR_H; row++) {
+        int dy = y + row;
+        if (dy < 0 || dy >= SCREEN_H) continue;
+
+        for (int col = 0; col < SPR_W; col++) {
+            int dx = x + col;
+            if (dx < 0 || dx >= SCREEN_W) continue;
+
+            int srcCol = (facing == 1) ? col : (SPR_W - 1 - col);
+            u16 pixel = data[row * SPR_W + srcCol];
+            if (pixel != 0x0000) {
+                dstBuf[dy * SCREEN_W + dx] = pixel;
+            }
+        }
+    }
 }
 
 static int overlap(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh) {
     return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
 }
 
-// ---------- Initialisierung ----------
 static void initPlatforms(void) {
-    platforms[0] = (Platform){0, 140, 240, 20};
-    platforms[1] = (Platform){40, 100, 60, 8};
-    platforms[2] = (Platform){140, 100, 60, 8};
-    platforms[3] = (Platform){90, 70, 60, 8};
+    platforms[0] = (Platform){0, 142, 240, 18};
+    platforms[1] = (Platform){25, 104, 65, 6};
+    platforms[2] = (Platform){150, 104, 65, 6};
+    platforms[3] = (Platform){88, 70, 64, 6};
 }
 
 static void initPlayers(void) {
     const Character* c1 = &chars[selectedChar[0]];
     const Character* c2 = &chars[selectedChar[1]];
 
-    // Spieler 1 (Mensch)
-    p1 = (Player){60, 100, 12, 16, 0, 0, 0, 1, 3, 0, 0, 0, 0,
-                  c1->color, c1->speed, c1->jump};
+    p1 = (Player){selectedChar[0], 45, 95, 22, 28, 0, 0, 0, 1, 4, 0, 0, 0, 0, 0, 0, 0,
+                  c1->projColor, c1->speed, c1->jump};
 
-    // Spieler 2 (CPU)
-    p2 = (Player){170, 100, 12, 16, 0, 0, 0, -1, 3, 0, 0, 1, 0,
-                  c2->color, c2->speed, c2->jump};
+    p2 = (Player){selectedChar[1], 170, 95, 22, 28, 0, 0, 0, -1, 4, 0, 0, 0, 0, 1, 0, 0,
+                  c2->projColor, c2->speed, c2->jump};
+
+    for (int i = 0; i < 6; i++) projs[i].active = 0;
 }
 
-// ---------- Spieler- & KI-Update ----------
-static void updatePlayer(Player* p, Player* other) {
-    int left = 0;
-    int right = 0;
-    int jump = 0;
-    int attack = 0;
+static void spawnProjectile(Player* p, int owner) {
+    for (int i = 0; i < 6; i++) {
+        if (!projs[i].active) {
+            projs[i].active = 1;
+            projs[i].x = p->facing == 1 ? p->x + p->w + 2 : p->x - 10;
+            projs[i].y = p->y + 12;
+            projs[i].vx = p->facing * 5;
+            projs[i].color = p->projColor;
+            projs[i].owner = owner;
+            break;
+        }
+    }
+}
+
+static void updatePlayer(Player* p, Player* other, int id) {
+    int left = 0, right = 0, jump = 0, attack = 0, special = 0;
 
     if (!p->isCPU) {
-        // Steuerung für Spieler 1 (Steuerkreuz + A/B)
         u16 held = keysHeld();
         u16 down = keysDown();
         left = (held & KEY_LEFT);
         right = (held & KEY_RIGHT);
         jump = (down & (KEY_A | KEY_UP));
         attack = (down & KEY_B);
+        special = (down & (KEY_R | KEY_L));
     } else {
-        // Einfache KI für CPU-Gegner
         int dx = other->x - p->x;
         int dy = other->y - p->y;
+        int distX = dx < 0 ? -dx : dx;
+        int distY = dy < 0 ? -dy : dy;
 
         if (p->aiTimer > 0) p->aiTimer--;
 
-        // Horizontal auf den Spieler zubewegen (mit kleinem Abstand zum Schlagen)
-        if (dx > 14) {
-            right = 1;
-        } else if (dx < -14) {
-            left = 1;
-        }
+        if (dx > 20) right = 1;
+        else if (dx < -20) left = 1;
 
-        // Springen, wenn der Spieler deutlich weiter oben ist
-        if (dy < -20 && p->onGround && p->aiTimer == 0) {
+        if (dy < -24 && p->onGround && p->aiTimer == 0) {
             jump = 1;
-            p->aiTimer = 25;
+            p->aiTimer = 24;
         }
-
-        // Angreifen, wenn in Reichweite und auf ähnlicher Höhe
-        int distX = dx < 0 ? -dx : dx;
-        int distY = dy < 0 ? -dy : dy;
-        if (distX <= 22 && distY <= 16 && p->aiTimer == 0) {
+        if (distX <= 26 && distY <= 20 && p->aiTimer == 0) {
             attack = 1;
-            p->aiTimer = 20; // Kurze Pause zwischen Angriffen, damit die CPU fair bleibt
+            p->aiTimer = 18;
+        } else if (distX > 70 && distY <= 18 && p->aiTimer == 0 && p->specialTimer == 0) {
+            special = 1;
+            p->aiTimer = 38;
         }
     }
 
     p->vx = 0;
-    if (left) { p->vx = -p->speed; p->facing = -1; }
-    if (right) { p->vx = p->speed; p->facing = 1; }
+    if (left) { p->vx = -p->speed; p->facing = -1; p->animTick++; }
+    if (right) { p->vx = p->speed; p->facing = 1; p->animTick++; }
 
     if (jump && p->onGround) { p->vy = -p->jump; p->onGround = 0; }
 
     if (attack && p->attackTimer <= 0) {
         p->attackTimer = 12;
-        int hx = p->facing == 1 ? p->x + p->w : p->x - 10;
+        p->attackType = (frameCounter & 1);
+        int hx = p->facing == 1 ? p->x + p->w : p->x - 14;
         if (p->invuln <= 0 && other->invuln <= 0 &&
-            overlap(hx, p->y + 2, 10, 12, other->x, other->y, other->w, other->h)) {
+            overlap(hx, p->y + 4, 14, 20, other->x, other->y, other->w, other->h)) {
             other->lives--;
-            other->invuln = 60;
-            other->vx = p->facing * 3;
-            other->vy = -2;
+            other->invuln = 50;
+            other->vx = p->facing * 4;
+            other->vy = -3;
         }
     }
 
-    // Schwerkraft & Bewegung
+    if (special && p->specialTimer <= 0) {
+        p->specialTimer = 35;
+        spawnProjectile(p, id);
+    }
+
     p->vy += 1;
     if (p->vy > 8) p->vy = 8;
 
@@ -181,73 +226,124 @@ static void updatePlayer(Player* p, Player* other) {
         }
     }
 
-    if (p->y > SCREEN_H + 50) p->lives = 0;
-
+    if (p->y > SCREEN_H + 40) p->lives = 0;
     if (p->attackTimer > 0) p->attackTimer--;
+    if (p->specialTimer > 0) p->specialTimer--;
     if (p->invuln > 0) p->invuln--;
 }
 
-// ---------- Zeichnen ----------
-static void drawPlayer(Player* p) {
+static void updateProjectiles(void) {
+    for (int i = 0; i < 6; i++) {
+        if (!projs[i].active) continue;
+        projs[i].x += projs[i].vx;
+        if (projs[i].x < -12 || projs[i].x > SCREEN_W + 12) {
+            projs[i].active = 0;
+            continue;
+        }
+        Player* target = (projs[i].owner == 1) ? &p2 : &p1;
+        if (target->invuln <= 0 &&
+            overlap(projs[i].x, projs[i].y, 10, 6, target->x, target->y, target->w, target->h)) {
+            target->lives--;
+            target->invuln = 45;
+            target->vy = -2;
+            projs[i].active = 0;
+        }
+    }
+}
+
+static int getPlayerPose(Player* p) {
+    if (p->invuln > 30) return POSE_HURT;
+    if (p->specialTimer > 20) return POSE_SPECIAL;
+    if (p->attackTimer > 0) return p->attackType ? POSE_KICK : POSE_PUNCH;
+    if (!p->onGround) return POSE_JUMP;
+    if (p->vx != 0) return ((p->animTick / 5) % 2) ? POSE_RUN : POSE_IDLE;
+    return POSE_IDLE;
+}
+
+static void drawPlayer(u16* dstBuf, Player* p) {
     if (p->invuln > 0 && (p->invuln / 4) % 2 == 0) return;
-    drawRect(p->x, p->y, p->w, p->h, p->color);
-    int ex = p->facing == 1 ? p->x + 7 : p->x + 2;
-    drawRect(ex, p->y + 4, 3, 3, COL_WHITE);
-    if (p->attackTimer > 0) {
-        int ax = p->facing == 1 ? p->x + p->w : p->x - 8;
-        drawRect(ax, p->y + 4, 8, 4, COL_WHITE);
+    int pose = getPlayerPose(p);
+    drawSprite32(dstBuf, p->charIdx, pose, p->x - 5, p->y - 4, p->facing);
+}
+
+static void drawMenu(u16* vram) {
+    drawRectMode3(vram, 0, 0, SCREEN_W, SCREEN_H, RGB5(2, 3, 6));
+    drawRectMode3(vram, 45, 25, 150, 22, RGB5(31, 26, 4));
+    drawSprite32(vram, 0, POSE_WIN, 35, 70, 1);
+    drawSprite32(vram, 1, POSE_WIN, 80, 70, 1);
+    drawSprite32(vram, 4, POSE_WIN, 125, 70, -1);
+    drawSprite32(vram, 9, POSE_WIN, 170, 70, -1);
+    drawRectMode3(vram, 70, 120, 100, 10, RGB5(18, 18, 22));
+}
+
+static void drawSelect(u16* vram) {
+    drawRectMode3(vram, 0, 0, SCREEN_W, SCREEN_H, RGB5(3, 3, 7));
+    for (int i = 0; i < NUM_CHARS; i++) {
+        int col = i % 5;
+        int row = i / 5;
+        int x = 16 + col * 43;
+        int y = 26 + row * 60;
+
+        if (selectedChar[0] == i) {
+            drawRectMode3(vram, x - 3, y - 3, 38, 38, RGB5(31, 28, 4));
+        }
+        drawRectMode3(vram, x - 1, y - 1, 34, 34, RGB5(8, 8, 14));
+        drawSprite32(vram, i, (selectedChar[0] == i) ? POSE_WIN : POSE_IDLE, x, y, 1);
     }
 }
 
-static void drawMenu(void) {
-    clearScreen(COL_BG);
-    drawRect(60, 30, 120, 20, COL_YELLOW);
-    drawRect(80, 60, 80, 8, COL_GRAY);
-    drawRect(70, 80, 100, 8, COL_GRAY);
-}
-
-static void drawSelect(void) {
-    clearScreen(COL_BG);
+static void drawStage(u16* vram) {
+    drawRectMode3(vram, 0, 0, SCREEN_W, SCREEN_H, RGB5(2, 4, 8));
     for (int i = 0; i < 4; i++) {
-        int x = 20 + i * 52;
-        if (selectedChar[0] == i) drawRect(x - 3, 47, 46, 54, COL_WHITE);
-        drawRect(x, 50, 40, 48, chars[i].color);
+        drawRectMode3(vram, 40 + platforms[i].x * 2 / 3, 55 + platforms[i].y / 3,
+                 platforms[i].w * 2 / 3, platforms[i].h / 3 + 2, RGB5(6, 22, 8));
     }
+    drawSprite32(vram, selectedChar[0], POSE_PUNCH, 50, 110, 1);
+    drawSprite32(vram, selectedChar[1], POSE_PUNCH, 158, 110, -1);
 }
 
-static void drawStage(void) {
-    clearScreen(COL_BG);
+static void buildStaticArena(void) {
+    drawRectMode3(bgBuffer, 0, 0, SCREEN_W, SCREEN_H, RGB5(3, 5, 10));
     for (int i = 0; i < 4; i++) {
-        drawRect(40 + platforms[i].x * 2 / 3, 60 + platforms[i].y / 3,
-                 platforms[i].w * 2 / 3, platforms[i].h / 3 + 1, COL_PLAT);
+        drawRectMode3(bgBuffer, platforms[i].x, platforms[i].y, platforms[i].w, platforms[i].h, RGB5(6, 22, 8));
+        drawRectMode3(bgBuffer, platforms[i].x, platforms[i].y, platforms[i].w, 2, RGB5(14, 30, 14));
     }
 }
 
-static void drawFight(void) {
-    clearScreen(COL_BG);
-    for (int i = 0; i < 4; i++) {
-        Platform* pl = &platforms[i];
-        drawRect(pl->x, pl->y, pl->w, pl->h, COL_PLAT);
+static void drawFight(u16* vram) {
+    // Schneller DMA-Copy aus RAM-Puffer statt langsamer Schleife -> kein Flackern!
+    dmaCopy(bgBuffer, vram, SCREEN_W * SCREEN_H * 2);
+
+    for (int i = 0; i < 6; i++) {
+        if (projs[i].active) {
+            drawRectMode3(vram, projs[i].x, projs[i].y, 10, 5, projs[i].color);
+            drawRectMode3(vram, projs[i].x + 2, projs[i].y + 1, 6, 3, RGB5(31, 31, 31));
+        }
     }
-    drawPlayer(&p1);
-    drawPlayer(&p2);
-    // Lebensanzeigen oben links (Spieler 1) & oben rechts (CPU)
-    for (int i = 0; i < p1.lives; i++) drawRect(10 + i * 12, 5, 8, 8, p1.color);
-    for (int i = 0; i < p2.lives; i++) drawRect(220 - i * 12, 5, 8, 8, p2.color);
+
+    drawPlayer(vram, &p1);
+    drawPlayer(vram, &p2);
+
+    for (int i = 0; i < p1.lives; i++) drawRectMode3(vram, 10 + i * 12, 6, 8, 8, RGB5(31, 6, 6));
+    for (int i = 0; i < p2.lives; i++) drawRectMode3(vram, 222 - i * 12, 6, 8, 8, RGB5(6, 16, 31));
 }
 
-static void drawResult(void) {
-    clearScreen(COL_BG);
-    // Zeigt die Farbe des Siegers an
-    drawRect(60, 60, 120, 30, p1.lives > 0 ? p1.color : p2.color);
+static void drawResult(u16* vram) {
+    drawRectMode3(vram, 0, 0, SCREEN_W, SCREEN_H, RGB5(2, 2, 5));
+    int winner = (p1.lives > 0) ? selectedChar[0] : selectedChar[1];
+    drawRectMode3(vram, 75, 35, 90, 80, (p1.lives > 0) ? RGB5(6, 20, 8) : RGB5(24, 6, 6));
+    drawSprite32(vram, winner, POSE_WIN, 104, 60, 1);
 }
 
-// ---------- Hauptschleife ----------
 int main(void) {
     irqInit();
     irqEnable(IRQ_VBLANK);
     REG_DISPCNT = MODE_3 | BG2_ON;
     initPlatforms();
+    buildStaticArena();
+
+    u16* vram = (u16*)0x06000000;
+    int needsRedraw = 1;
 
     while (1) {
         VBlankIntrWait();
@@ -257,30 +353,26 @@ int main(void) {
 
         switch (state) {
             case STATE_MENU:
-                drawMenu();
-                if (keys & KEY_START) {
-                    state = STATE_SELECT;
-                }
+                if (needsRedraw) { drawMenu(vram); needsRedraw = 0; }
+                if (keys & KEY_START) { state = STATE_SELECT; needsRedraw = 1; }
                 break;
 
             case STATE_SELECT:
-                drawSelect();
-                if (keys & KEY_LEFT) {
-                    selectedChar[0] = (selectedChar[0] + 3) % 4;
-                }
-                if (keys & KEY_RIGHT) {
-                    selectedChar[0] = (selectedChar[0] + 1) % 4;
-                }
+                if (needsRedraw) { drawSelect(vram); needsRedraw = 0; }
+                if (keys & KEY_LEFT)  { selectedChar[0] = (selectedChar[0] + NUM_CHARS - 1) % NUM_CHARS; needsRedraw = 1; }
+                if (keys & KEY_RIGHT) { selectedChar[0] = (selectedChar[0] + 1) % NUM_CHARS; needsRedraw = 1; }
+                if (keys & KEY_UP)    { selectedChar[0] = (selectedChar[0] + 5) % NUM_CHARS; needsRedraw = 1; }
+                if (keys & KEY_DOWN)  { selectedChar[0] = (selectedChar[0] + 5) % NUM_CHARS; needsRedraw = 1; }
                 if (keys & KEY_A) {
-                    // CPU wählt zufällig einen der anderen 3 Charaktere
-                    int offset = (frameCounter % 3) + 1;
-                    selectedChar[1] = (selectedChar[0] + offset) % 4;
+                    int offset = (frameCounter % (NUM_CHARS - 1)) + 1;
+                    selectedChar[1] = (selectedChar[0] + offset) % NUM_CHARS;
                     state = STATE_STAGE;
+                    needsRedraw = 1;
                 }
                 break;
 
             case STATE_STAGE:
-                drawStage();
+                if (needsRedraw) { drawStage(vram); needsRedraw = 0; }
                 if (keys & KEY_A) {
                     initPlayers();
                     state = STATE_FIGHT;
@@ -288,15 +380,19 @@ int main(void) {
                 break;
 
             case STATE_FIGHT:
-                updatePlayer(&p1, &p2);
-                updatePlayer(&p2, &p1);
-                drawFight();
-                if (p1.lives <= 0 || p2.lives <= 0) state = STATE_RESULT;
+                updatePlayer(&p1, &p2, 1);
+                updatePlayer(&p2, &p1, 2);
+                updateProjectiles();
+                drawFight(vram);
+                if (p1.lives <= 0 || p2.lives <= 0) {
+                    state = STATE_RESULT;
+                    needsRedraw = 1;
+                }
                 break;
 
             case STATE_RESULT:
-                drawResult();
-                if (keys & KEY_START) state = STATE_MENU;
+                if (needsRedraw) { drawResult(vram); needsRedraw = 0; }
+                if (keys & KEY_START) { state = STATE_MENU; needsRedraw = 1; }
                 break;
         }
     }
