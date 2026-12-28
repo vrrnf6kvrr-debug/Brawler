@@ -73,9 +73,8 @@ static int selectedChar[2] = {0, 1};
 static GameState state = STATE_MENU;
 static u32 frameCounter = 0;
 
-static u16* frontBuffer = (u16*)0x06000000;
-static u16* backBuffer  = (u16*)0x0600A000;
-static u16 bgBuffer[SCREEN_W * SCREEN_H];
+// In den großen 256 KB EWRAM legen (statt den kleinen 32 KB IWRAM!)
+EWRAM_BSS static u16 bgBuffer[SCREEN_W * SCREEN_H];
 
 static inline void drawRectMode3(u16* dstBuf, int x, int y, int w, int h, u16 color) {
     if (x < 0) { w += x; x = 0; }
@@ -311,7 +310,6 @@ static void buildStaticArena(void) {
 }
 
 static void drawFight(u16* vram) {
-    // Schneller DMA-Copy aus RAM-Puffer statt langsamer Schleife -> kein Flackern!
     dmaCopy(bgBuffer, vram, SCREEN_W * SCREEN_H * 2);
 
     for (int i = 0; i < 6; i++) {
