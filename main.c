@@ -25,17 +25,18 @@ typedef struct {
     int jump;
 } Character;
 
+// Erhöhte Sprungkraft, damit man locker alle Plattformen erreicht
 static const Character chars[NUM_CHARS] = {
-    {"Frank",  RGB5(10, 31, 10), 2, 6},
-    {"Cyborg", RGB5(31, 26, 4),  3, 6},
-    {"Wolf",   RGB5(12, 28, 31), 4, 7},
-    {"Drac",   RGB5(31, 4, 6),   3, 7},
-    {"Hero",   RGB5(31, 28, 4),  3, 6},
-    {"Zorg",   RGB5(8, 31, 8),   3, 6},
-    {"Ryu",    RGB5(8, 24, 31),  3, 6},
-    {"Ork",    RGB5(26, 20, 8),  2, 5},
-    {"Mage",   RGB5(24, 10, 31), 2, 6},
-    {"Knight", RGB5(31, 22, 6),  2, 5},
+    {"Frank",  RGB5(10, 31, 10), 2, 9},
+    {"Cyborg", RGB5(31, 26, 4),  3, 10},
+    {"Wolf",   RGB5(12, 28, 31), 4, 10},
+    {"Drac",   RGB5(31, 4, 6),   3, 11},
+    {"Hero",   RGB5(31, 28, 4),  3, 10},
+    {"Zorg",   RGB5(8, 31, 8),   3, 10},
+    {"Ryu",    RGB5(8, 24, 31),  3, 10},
+    {"Ork",    RGB5(26, 20, 8),  2, 9},
+    {"Mage",   RGB5(24, 10, 31), 2, 10},
+    {"Knight", RGB5(31, 22, 6),  2, 9},
 };
 
 typedef struct { int x, y, w, h; } Platform;
@@ -55,16 +56,18 @@ typedef struct {
     int x, y, w, h;
     int vx, vy;
     int onGround;
+    int jumpsLeft;       // Für Doppelsprung (2 Sprünge pro Bodenkontakt)
     int facing;
     int lives;
     int attackTimer;
-    int attackType;      // 0 = Schlag, 1 = Tritt (wechselt bei jedem Druck auf A)
-    int comboStep;       // Merkt sich den Wechsel zwischen Schlag und Tritt
+    int attackType;      // 0 = Schlag, 1 = Tritt
+    int comboStep;
     int specialTimer;
-    int grabTimer;       // Animation & Cooldown fürs Greifen (Taste L)
-    int grabbedTimer;    // Wenn der Kämpfer gerade gepackt wurde
+    int grabTimer;
+    int grabbedTimer;
     int invuln;
     int isCPU;
+    int isDummy;         // Trainings-Dummy (greift nicht an, hat unendlich Leben)
     int aiTimer;
     int animTick;
     u16 projColor;
@@ -73,10 +76,42 @@ typedef struct {
 
 static Player p1, p2;
 static int selectedChar[2] = {0, 1};
+static int menuOption = 0;      // 0 = Spieler vs COM, 1 = Training
+static int isTrainingMode = 0;
 static GameState state = STATE_MENU;
 static u32 frameCounter = 0;
 
 EWRAM_BSS static u16 bgBuffer[SCREEN_W * SCREEN_H];
+
+// ---------- Kleiner 5x5 Pixel-Font für Menü-Texte ----------
+static const u8 font5x5[26][5] = {
+    {0x0E,0x11,0x1F,0x11,0x11}, // A
+    {0x1E,0x11,0x1E,0x11,0x1E}, // B
+    {0x0F,0x10,0x10,0x10,0x0F}, // C
+    {0x1E,0x11,0x11,0x11,0x1E}, // D
+    {0x1F,0x10,0x1E,0x10,0x1F}, // E
+    {0x1F,0x10,0x1E,0x10,0x10}, // F
+    {0x0F,0x10,0x13,0x11,0x0F}, // G
+    {0x11,0x11,0x1F,0x11,0x11}, // H
+    {0x0E,0x04,0x04,0x04,0x0E}, // I
+    {0x01,0x01,0x01,0x11,0x0E}, // J
+    {0x11,0x12,0x1C,0x12,0x11}, // K
+    {0x10,0x10,0x10,0x10,0x1F}, // L
+    {0x11,0x1B,0x15,0x11,0x11}, // M
+    {0x11,0x19,0x15,0x13,0x11}, // N
+    {0x0E,0x11,0x11,0x11,0x0E}, // O
+    {0x1E,0x11,0x1E,0x10,0x10}, // P
+    {0x0E,0x11,0x15,0x12,0x0D}, // Q
+    {0x1E,0x11,0x1E,0x12,0x11}, // R
+    {0x0F,0x10,0x0E,0x01,0x1E}, // S
+    {0x1F,0x04,0x04,0x04,0x04}, // T
+    {0x11,0x11,0x11,0x11,0x0E}, // U
+    {0x11,0x11,0x11,0x0A,0x04}, // V
+    {0x11,0x11,0x15,0x1B,0x11}, // W
+    {0x11,0x0A,0x04,0x0A,0x11}, // X
+    {0x11,0x0A,0x04,0x04,0x04}, // Y
+    {0x1F,0x02,0x04,0x08,0x1F}  // Z
+};
 
 static inline void drawRectMode3(u16* dstBuf, int x, int y, int w, int h, u16 color) {
     if (x < 0) { w += x; x = 0; }
@@ -88,6 +123,26 @@ static inline void drawRectMode3(u16* dstBuf, int x, int y, int w, int h, u16 co
     for (int row = 0; row < h; row++) {
         u16* dst = dstBuf + (y + row) * SCREEN_W + x;
         for (int col = 0; col < w; col++) dst[col] = color;
+    }
+}
+
+static void drawText(u16* dstBuf, int x, int y, const char* str, int scale, u16 color) {
+    int cx = x;
+    while (*str) {
+        char c = *str++;
+        if (c >= 'a' && c <= 'z') c -= 32;
+        if (c >= 'A' && c <= 'Z') {
+            int idx = c - 'A';
+            for (int r = 0; r < 5; r++) {
+                u8 rowBits = font5x5[idx][r];
+                for (int col = 0; col < 5; col++) {
+                    if (rowBits & (1 << (4 - col))) {
+                        drawRectMode3(dstBuf, cx + col * scale, y + r * scale, scale, scale, color);
+                    }
+                }
+            }
+        }
+        cx += 6 * scale;
     }
 }
 
@@ -126,10 +181,11 @@ static void initPlayers(void) {
     const Character* c1 = &chars[selectedChar[0]];
     const Character* c2 = &chars[selectedChar[1]];
 
-    p1 = (Player){selectedChar[0], 45, 95, 22, 28, 0, 0, 0, 1, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    p1 = (Player){selectedChar[0], 45, 95, 22, 28, 0, 0, 0, 2, 1, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                   c1->projColor, c1->speed, c1->jump};
 
-    p2 = (Player){selectedChar[1], 170, 95, 22, 28, 0, 0, 0, -1, 5, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0,
+    p2 = (Player){selectedChar[1], 170, 95, 22, 28, 0, 0, 0, 2, -1, 5, 0, 0, 0, 0, 0, 0, 0,
+                  isTrainingMode ? 0 : 1, isTrainingMode ? 1 : 0, 0, 0,
                   c2->projColor, c2->speed, c2->jump};
 
     for (int i = 0; i < 6; i++) projs[i].active = 0;
@@ -149,24 +205,31 @@ static void spawnProjectile(Player* p, int owner) {
     }
 }
 
+static void applyDamage(Player* target, int dmg) {
+    if (target->isDummy) {
+        // Im Trainingsmodus verliert der Dummy keine Leben (bleibt bei 5)
+        target->lives = 5;
+        return;
+    }
+    target->lives -= dmg;
+    if (target->lives < 0) target->lives = 0;
+}
+
 static void updatePlayer(Player* p, Player* other, int id, u16 held, u16 down) {
     int left = 0, right = 0, jump = 0, attack = 0, special = 0, grab = 0;
 
     if (p->grabbedTimer > 0) {
         p->grabbedTimer--;
+    } else if (p->isDummy) {
+        // Trainings-Dummy dreht sich nur zum Spieler und steht bereit
+        p->facing = (other->x < p->x) ? -1 : 1;
     } else if (!p->isCPU) {
-        // Steuerung Spieler 1:
-        // Links / Rechts: Laufen
-        // Pfeil nach oben (KEY_UP): Springen
-        // Taste A (KEY_A): Schlagen & Treten im Wechsel
-        // Taste B (KEY_B): Spezialattacke
-        // Taste L (KEY_L): Gegner greifen & werfen
         left    = (held & KEY_LEFT);
         right   = (held & KEY_RIGHT);
-        jump    = (down & KEY_UP) || ((held & KEY_UP) && p->onGround);
-        attack  = (down & KEY_A);
-        special = (down & KEY_B);
-        grab    = (down & KEY_L);
+        jump    = (down & KEY_UP);     // Einzeln antippen für Sprung & Doppelsprung
+        attack  = (down & KEY_A);      // Schlagen & Treten im Wechsel
+        special = (down & KEY_B);      // Spezialattacke
+        grab    = (down & KEY_L);      // Gegner greifen
     } else {
         int dx = other->x - p->x;
         int dy = other->y - p->y;
@@ -178,9 +241,9 @@ static void updatePlayer(Player* p, Player* other, int id, u16 held, u16 down) {
         if (dx > 20) right = 1;
         else if (dx < -20) left = 1;
 
-        if (dy < -24 && p->onGround && p->aiTimer == 0) {
+        if (dy < -24 && p->jumpsLeft > 0 && p->aiTimer == 0) {
             jump = 1;
-            p->aiTimer = 24;
+            p->aiTimer = 22;
         }
         if (distX <= 26 && distY <= 20 && p->aiTimer == 0) {
             attack = 1;
@@ -196,49 +259,49 @@ static void updatePlayer(Player* p, Player* other, int id, u16 held, u16 down) {
         if (left) { p->vx = -p->speed; p->facing = -1; p->animTick++; }
         if (right) { p->vx = p->speed; p->facing = 1; p->animTick++; }
 
-        // Sprung mit Pfeil nach oben
-        if (jump && p->onGround) {
+        // Hoher Sprung + Doppelsprung in der Luft
+        if (jump && p->jumpsLeft > 0) {
             p->vy = -p->jump;
             p->onGround = 0;
+            p->jumpsLeft--;
         }
 
         // Taste A: Schlagen und Treten im direkten Wechsel
         if (attack && p->attackTimer <= 0) {
             p->attackTimer = 12;
             p->attackType = p->comboStep;
-            p->comboStep = 1 - p->comboStep; // Wechselt 0 -> 1 -> 0 -> 1
+            p->comboStep = 1 - p->comboStep;
 
             int hx = p->facing == 1 ? p->x + p->w : p->x - 16;
             if (p->invuln <= 0 && other->invuln <= 0 &&
                 overlap(hx, p->y + 2, 16, 22, other->x, other->y, other->w, other->h)) {
-                other->lives--;
-                other->invuln = 45;
+                applyDamage(other, 1);
+                other->invuln = 40;
                 other->vx = p->facing * 4;
                 other->vy = -3;
             }
         }
 
-        // Taste B: Spezialattacke (Projektil)
+        // Taste B: Spezialattacke
         if (special && p->specialTimer <= 0) {
             p->specialTimer = 30;
             spawnProjectile(p, id);
         }
 
-        // Taste L: Gegner greifen & wegschleudern
+        // Taste L: Gegner greifen & werfen
         if (grab && p->grabTimer <= 0) {
             p->grabTimer = 22;
             int gx = p->facing == 1 ? p->x + p->w - 2 : p->x - 16;
             if (other->invuln <= 0 &&
                 overlap(gx, p->y, 18, 26, other->x, other->y, other->w, other->h)) {
-                // Gegner wird gepackt, nach vorne gezogen und weggeschleudert
                 other->x = p->facing == 1 ? p->x + p->w + 4 : p->x - other->w - 4;
                 other->y = p->y - 6;
                 other->vx = p->facing * 7;
-                other->vy = -5;
+                other->vy = -6;
                 other->onGround = 0;
                 other->grabbedTimer = 14;
-                other->lives--;
-                other->invuln = 50;
+                applyDamage(other, 1);
+                other->invuln = 45;
             }
         }
     }
@@ -259,10 +322,20 @@ static void updatePlayer(Player* p, Player* other, int id, u16 held, u16 down) {
             p->y = pl->y - p->h;
             p->vy = 0;
             p->onGround = 1;
+            p->jumpsLeft = 2; // Doppelsprung am Boden wieder aufladen
         }
     }
 
-    if (p->y > SCREEN_H + 40) p->lives = 0;
+    if (p->y > SCREEN_H + 40) {
+        if (p->isDummy || isTrainingMode) {
+            p->x = 120;
+            p->y = 40;
+            p->vy = 0;
+        } else {
+            p->lives = 0;
+        }
+    }
+
     if (p->attackTimer > 0) p->attackTimer--;
     if (p->specialTimer > 0) p->specialTimer--;
     if (p->grabTimer > 0) p->grabTimer--;
@@ -280,8 +353,8 @@ static void updateProjectiles(void) {
         Player* target = (projs[i].owner == 1) ? &p2 : &p1;
         if (target->invuln <= 0 &&
             overlap(projs[i].x, projs[i].y, 10, 6, target->x, target->y, target->w, target->h)) {
-            target->lives--;
-            target->invuln = 45;
+            applyDamage(target, 1);
+            target->invuln = 40;
             target->vy = -2;
             projs[i].active = 0;
         }
@@ -289,7 +362,7 @@ static void updateProjectiles(void) {
 }
 
 static int getPlayerPose(Player* p) {
-    if (p->grabbedTimer > 0 || p->invuln > 30) return POSE_HURT;
+    if (p->grabbedTimer > 0 || p->invuln > 26) return POSE_HURT;
     if (p->grabTimer > 8) return POSE_ROLL;
     if (p->specialTimer > 16) return POSE_SPECIAL;
     if (p->attackTimer > 0) return p->attackType ? POSE_KICK : POSE_PUNCH;
@@ -306,21 +379,38 @@ static void drawPlayer(u16* dstBuf, Player* p) {
 
 static void drawMenu(u16* vram) {
     drawRectMode3(vram, 0, 0, SCREEN_W, SCREEN_H, RGB5(2, 3, 6));
-    drawRectMode3(vram, 45, 25, 150, 22, RGB5(31, 26, 4));
-    drawSprite32(vram, 0, POSE_WIN, 35, 70, 1);
-    drawSprite32(vram, 1, POSE_WIN, 80, 70, 1);
-    drawSprite32(vram, 4, POSE_WIN, 125, 70, -1);
-    drawSprite32(vram, 9, POSE_WIN, 170, 70, -1);
-    drawRectMode3(vram, 70, 120, 100, 10, RGB5(18, 18, 22));
+
+    // Titelbanner
+    drawText(vram, 58, 16, "GBA BRAWLER", 2, RGB5(31, 26, 4));
+
+    // 4 Kämpfer als Vorschau
+    drawSprite32(vram, 0, POSE_WIN, 35, 42, 1);
+    drawSprite32(vram, 1, POSE_WIN, 80, 42, 1);
+    drawSprite32(vram, 4, POSE_WIN, 125, 42, -1);
+    drawSprite32(vram, 9, POSE_WIN, 170, 42, -1);
+
+    // Option 1: SPIELER VS COM
+    u16 box1 = (menuOption == 0) ? RGB5(31, 26, 4) : RGB5(8, 10, 16);
+    u16 txt1 = (menuOption == 0) ? RGB5(2, 2, 4)   : RGB5(26, 26, 28);
+    drawRectMode3(vram, 42, 86, 156, 20, box1);
+    drawText(vram, 50, 91, "SPIELER VS COM", 2, txt1);
+
+    // Option 2: TRAINING
+    u16 box2 = (menuOption == 1) ? RGB5(31, 26, 4) : RGB5(8, 10, 16);
+    u16 txt2 = (menuOption == 1) ? RGB5(2, 2, 4)   : RGB5(26, 26, 28);
+    drawRectMode3(vram, 42, 114, 156, 20, box2);
+    drawText(vram, 72, 119, "TRAINING", 2, txt2);
 }
 
 static void drawSelect(u16* vram) {
     drawRectMode3(vram, 0, 0, SCREEN_W, SCREEN_H, RGB5(3, 3, 7));
+    drawText(vram, 45, 8, isTrainingMode ? "TRAINING WAHL" : "KAEMPFER WAHL", 2, RGB5(31, 28, 4));
+
     for (int i = 0; i < NUM_CHARS; i++) {
         int col = i % 5;
         int row = i / 5;
         int x = 16 + col * 43;
-        int y = 26 + row * 60;
+        int y = 28 + row * 58;
 
         if (selectedChar[0] == i) {
             drawRectMode3(vram, x - 3, y - 3, 38, 38, RGB5(31, 28, 4));
@@ -332,12 +422,13 @@ static void drawSelect(u16* vram) {
 
 static void drawStage(u16* vram) {
     drawRectMode3(vram, 0, 0, SCREEN_W, SCREEN_H, RGB5(2, 4, 8));
+    drawText(vram, 70, 12, "BEREIT A", 2, RGB5(31, 28, 4));
     for (int i = 0; i < 4; i++) {
         drawRectMode3(vram, 40 + platforms[i].x * 2 / 3, 55 + platforms[i].y / 3,
                  platforms[i].w * 2 / 3, platforms[i].h / 3 + 2, RGB5(6, 22, 8));
     }
     drawSprite32(vram, selectedChar[0], POSE_PUNCH, 50, 110, 1);
-    drawSprite32(vram, selectedChar[1], POSE_PUNCH, 158, 110, -1);
+    drawSprite32(vram, selectedChar[1], isTrainingMode ? POSE_IDLE : POSE_PUNCH, 158, 110, -1);
 }
 
 static void buildStaticArena(void) {
@@ -361,15 +452,20 @@ static void drawFight(u16* vram) {
     drawPlayer(vram, &p1);
     drawPlayer(vram, &p2);
 
-    for (int i = 0; i < p1.lives; i++) drawRectMode3(vram, 10 + i * 12, 6, 8, 8, RGB5(31, 6, 6));
-    for (int i = 0; i < p2.lives; i++) drawRectMode3(vram, 222 - i * 12, 6, 8, 8, RGB5(6, 16, 31));
+    if (isTrainingMode) {
+        drawText(vram, 62, 6, "TRAINING START ENDE", 1, RGB5(26, 28, 31));
+    } else {
+        for (int i = 0; i < p1.lives; i++) drawRectMode3(vram, 10 + i * 12, 6, 8, 8, RGB5(31, 6, 6));
+        for (int i = 0; i < p2.lives; i++) drawRectMode3(vram, 222 - i * 12, 6, 8, 8, RGB5(6, 16, 31));
+    }
 }
 
 static void drawResult(u16* vram) {
     drawRectMode3(vram, 0, 0, SCREEN_W, SCREEN_H, RGB5(2, 2, 5));
     int winner = (p1.lives > 0) ? selectedChar[0] : selectedChar[1];
-    drawRectMode3(vram, 75, 35, 90, 80, (p1.lives > 0) ? RGB5(6, 20, 8) : RGB5(24, 6, 6));
-    drawSprite32(vram, winner, POSE_WIN, 104, 60, 1);
+    drawText(vram, 68, 14, (p1.lives > 0) ? "GEWONNEN" : "VERLOREN", 2, RGB5(31, 28, 4));
+    drawRectMode3(vram, 75, 38, 90, 80, (p1.lives > 0) ? RGB5(6, 20, 8) : RGB5(24, 6, 6));
+    drawSprite32(vram, winner, POSE_WIN, 104, 62, 1);
 }
 
 int main(void) {
@@ -392,7 +488,15 @@ int main(void) {
         switch (state) {
             case STATE_MENU:
                 if (needsRedraw) { drawMenu(vram); needsRedraw = 0; }
-                if (keys & KEY_START) { state = STATE_SELECT; needsRedraw = 1; }
+                if (keys & (KEY_UP | KEY_DOWN)) {
+                    menuOption = 1 - menuOption;
+                    needsRedraw = 1;
+                }
+                if (keys & (KEY_START | KEY_A)) {
+                    isTrainingMode = (menuOption == 1);
+                    state = STATE_SELECT;
+                    needsRedraw = 1;
+                }
                 break;
 
             case STATE_SELECT:
@@ -422,7 +526,14 @@ int main(void) {
                 updatePlayer(&p2, &p1, 2, 0, 0);
                 updateProjectiles();
                 drawFight(vram);
-                if (p1.lives <= 0 || p2.lives <= 0) {
+
+                if (isTrainingMode) {
+                    // Im Training kommt man mit START jederzeit zurück ins Hauptmenü
+                    if (keys & KEY_START) {
+                        state = STATE_MENU;
+                        needsRedraw = 1;
+                    }
+                } else if (p1.lives <= 0 || p2.lives <= 0) {
                     state = STATE_RESULT;
                     needsRedraw = 1;
                 }
@@ -430,7 +541,7 @@ int main(void) {
 
             case STATE_RESULT:
                 if (needsRedraw) { drawResult(vram); needsRedraw = 0; }
-                if (keys & KEY_START) { state = STATE_MENU; needsRedraw = 1; }
+                if (keys & (KEY_START | KEY_A)) { state = STATE_MENU; needsRedraw = 1; }
                 break;
         }
     }
