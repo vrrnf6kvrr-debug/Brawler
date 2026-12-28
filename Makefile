@@ -8,8 +8,8 @@ include $(DEVKITARM)/gba_rules
 
 TARGET		:= brawler
 BUILD		:= build
-SOURCES		:= .
-INCLUDES	:=
+SOURCES		:= source
+INCLUDES	:= include
 
 ARCH		:= -mthumb -mthumb-interwork
 CFLAGS		:= -g -Wall -O2 -mcpu=arm7tdmi -mtune=arm7tdmi $(ARCH)
