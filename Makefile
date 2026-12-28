@@ -29,7 +29,9 @@ export TOPDIR	:= $(CURDIR)
 export VPATH	:= $(foreach dir,$(SOURCES) $(GRAPHICS),$(CURDIR)/$(dir))
 export DEPSDIR	:= $(CURDIR)/$(BUILD)
 
-GFXFILES	:= $(foreach dir,$(GRAPHICS),$(notdir $(wildcard $(dir)/*.png)))
+export GFXFILES	:= $(foreach dir,$(GRAPHICS),$(notdir $(wildcard $(dir)/*.png $(dir)/*.PNG)))
+export OFILES	:= $(addsuffix .o,$(basename $(GFXFILES))) $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(SFILES:.s=.o)
+
 CFILES		:= $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
 CPPFILES	:= $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
 SFILES		:= $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
@@ -62,5 +64,5 @@ $(OUTPUT).gba	:	$(OUTPUT).elf
 $(OUTPUT).elf	:	$(OFILES)
 
 -include $(DEPENDS)
-
+$(OFILES)		:	$(addsuffix .h,$(basename $(GFXFILES)))
 endif
