@@ -10,7 +10,7 @@ TARGET		:= brawler
 BUILD		:= build
 SOURCES		:= source
 INCLUDES	:= include
-
+GRAPHICS	:= graphics
 ARCH		:= -mthumb -mthumb-interwork
 CFLAGS		:= -g -Wall -O2 -mcpu=arm7tdmi -mtune=arm7tdmi $(ARCH)
 CFLAGS		+= $(INCLUDE)
@@ -27,7 +27,7 @@ export OUTPUT	:= $(CURDIR)/$(TARGET)
 export TOPDIR	:= $(CURDIR)
 export VPATH	:= $(foreach dir,$(SOURCES),$(CURDIR)/$(dir))
 export DEPSDIR	:= $(CURDIR)/$(BUILD)
-
+GFXFILES	:= $(foreach dir,$(GRAPHICS),$(notdir $(wildcard $(dir)/*.png)))
 CFILES		:= $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
 CPPFILES	:= $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
 SFILES		:= $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
