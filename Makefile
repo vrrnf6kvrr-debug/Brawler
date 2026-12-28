@@ -4,11 +4,10 @@ TARGET := brawler
 BUILD := build
 SOURCES := .
 INCLUDES :=
+LIBDIRS := $(LIBGBA)
+LIBS := gba
 ARCH := -mthumb -mthumb-interwork -mcpu=arm7tdmi
 CFLAGS := -O2 -Wall $(ARCH)
-LDFLAGS := $(ARCH)
-LIBS := -lgba
-LIBDIRS := $(LIBGBA)
 ifneq ($(BUILD),$(notdir $(CURDIR)))
 export OUTPUT := $(CURDIR)/$(TARGET)
 export VPATH := $(CURDIR)
@@ -20,8 +19,8 @@ export LIBPATHS := -L$(LIBGBA)/lib
 .PHONY: all clean
 all: $(BUILD)
 $(BUILD):
-	@mkdir -p $(BUILD)
-	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
+	mkdir -p $(BUILD)
+	$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
 clean:
 	rm -rf $(BUILD) $(TARGET).elf $(TARGET).gba
 else
