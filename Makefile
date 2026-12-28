@@ -1,30 +1,63 @@
 .SUFFIXES:
+
+ifeq ($(strip $(DEVKITARM)),)
+$(error "Please set DEVKITARM in your environment. export DEVKITARM=<path to>devkitARM")
+endif
+
 include $(DEVKITARM)/gba_rules
-TARGET := brawler
-BUILD := build
-SOURCES := .
-INCLUDES :=
-LIBDIRS := $(LIBGBA)
-LIBS := gba
-ARCH := -mthumb -mthumb-interwork -mcpu=arm7tdmi
-CFLAGS := -O2 -Wall $(ARCH)
+
+TARGET		:= brawler
+BUILD		:= build
+SOURCES		:= .
+INCLUDES	:=
+
+ARCH		:= -mthumb -mthumb-interwork
+CFLAGS		:= -g -Wall -O2 -mcpu=arm7tdmi -mtune=arm7tdmi $(ARCH)
+CFLAGS		+= $(INCLUDE)
+CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions
+ASFLAGS		:= -g $(ARCH)
+LDFLAGS		= -g $(ARCH) -Wl,-Map,$(notdir $*.map)
+
+LIBS		:= -lgba
+LIBDIRS		:= $(LIBGBA)
+
 ifneq ($(BUILD),$(notdir $(CURDIR)))
-export OUTPUT := $(CURDIR)/$(TARGET)
-export VPATH := $(CURDIR)
-export DEPSDIR := $(CURDIR)/$(BUILD)
-CFILES := $(notdir $(wildcard *.c))
-export OFILES := $(CFILES:.c=.o)
-export INCLUDE := -I$(LIBGBA)/include -I$(CURDIR)/$(BUILD)
-export LIBPATHS := -L$(LIBGBA)/lib
+
+export OUTPUT	:= $(CURDIR)/$(TARGET)
+export TOPDIR	:= $(CURDIR)
+export VPATH	:= $(foreach dir,$(SOURCES),$(CURDIR)/$(dir))
+export DEPSDIR	:= $(CURDIR)/$(BUILD)
+
+CFILES		:= $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
+CPPFILES	:= $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
+SFILES		:= $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
+
+export LD	:= $(CC)
+export OFILES	:= $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(SFILES:.s=.o)
+export INCLUDE	:= $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
+		   $(foreach dir,$(LIBDIRS),-I$(dir)/include) \
+		   -I$(CURDIR)/$(BUILD)
+export LIBPATHS	:= $(foreach dir,$(LIBDIRS),-L$(dir)/lib)
+
 .PHONY: all clean
+
 all: $(BUILD)
+
 $(BUILD):
-	mkdir -p $(BUILD)
-	$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
+	@[ -d $@ ] || mkdir -p $@
+	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
+
 clean:
-	rm -rf $(BUILD) $(TARGET).elf $(TARGET).gba
+	@echo clean ...
+	@rm -fr $(BUILD) $(TARGET).elf $(TARGET).gba
+
 else
-$(OUTPUT).gba: $(OUTPUT).elf
-$(OUTPUT).elf: $(OFILES)
--include $(DEPSDIR)/*.d
+
+DEPENDS	:= $(OFILES:.o=.d)
+
+$(OUTPUT).gba	:	$(OUTPUT).elf
+$(OUTPUT).elf	:	$(OFILES)
+
+-include $(DEPENDS)
+
 endif
