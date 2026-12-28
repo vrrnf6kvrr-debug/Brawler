@@ -58,8 +58,11 @@ typedef struct {
     int facing;
     int lives;
     int attackTimer;
-    int attackType;
+    int attackType;      // 0 = Schlag, 1 = Tritt (wechselt bei jedem Druck auf A)
+    int comboStep;       // Merkt sich den Wechsel zwischen Schlag und Tritt
     int specialTimer;
+    int grabTimer;       // Animation & Cooldown fürs Greifen (Taste L)
+    int grabbedTimer;    // Wenn der Kämpfer gerade gepackt wurde
     int invuln;
     int isCPU;
     int aiTimer;
@@ -73,7 +76,6 @@ static int selectedChar[2] = {0, 1};
 static GameState state = STATE_MENU;
 static u32 frameCounter = 0;
 
-// In den großen 256 KB EWRAM legen (statt den kleinen 32 KB IWRAM!)
 EWRAM_BSS static u16 bgBuffer[SCREEN_W * SCREEN_H];
 
 static inline void drawRectMode3(u16* dstBuf, int x, int y, int w, int h, u16 color) {
@@ -124,10 +126,10 @@ static void initPlayers(void) {
     const Character* c1 = &chars[selectedChar[0]];
     const Character* c2 = &chars[selectedChar[1]];
 
-    p1 = (Player){selectedChar[0], 45, 95, 22, 28, 0, 0, 0, 1, 4, 0, 0, 0, 0, 0, 0, 0,
+    p1 = (Player){selectedChar[0], 45, 95, 22, 28, 0, 0, 0, 1, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                   c1->projColor, c1->speed, c1->jump};
 
-    p2 = (Player){selectedChar[1], 170, 95, 22, 28, 0, 0, 0, -1, 4, 0, 0, 0, 0, 1, 0, 0,
+    p2 = (Player){selectedChar[1], 170, 95, 22, 28, 0, 0, 0, -1, 5, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0,
                   c2->projColor, c2->speed, c2->jump};
 
     for (int i = 0; i < 6; i++) projs[i].active = 0;
@@ -147,17 +149,24 @@ static void spawnProjectile(Player* p, int owner) {
     }
 }
 
-static void updatePlayer(Player* p, Player* other, int id) {
-    int left = 0, right = 0, jump = 0, attack = 0, special = 0;
+static void updatePlayer(Player* p, Player* other, int id, u16 held, u16 down) {
+    int left = 0, right = 0, jump = 0, attack = 0, special = 0, grab = 0;
 
-    if (!p->isCPU) {
-        u16 held = keysHeld();
-        u16 down = keysDown();
-        left = (held & KEY_LEFT);
-        right = (held & KEY_RIGHT);
-        jump = (down & (KEY_A | KEY_UP));
-        attack = (down & KEY_B);
-        special = (down & (KEY_R | KEY_L));
+    if (p->grabbedTimer > 0) {
+        p->grabbedTimer--;
+    } else if (!p->isCPU) {
+        // Steuerung Spieler 1:
+        // Links / Rechts: Laufen
+        // Pfeil nach oben (KEY_UP): Springen
+        // Taste A (KEY_A): Schlagen & Treten im Wechsel
+        // Taste B (KEY_B): Spezialattacke
+        // Taste L (KEY_L): Gegner greifen & werfen
+        left    = (held & KEY_LEFT);
+        right   = (held & KEY_RIGHT);
+        jump    = (down & KEY_UP) || ((held & KEY_UP) && p->onGround);
+        attack  = (down & KEY_A);
+        special = (down & KEY_B);
+        grab    = (down & KEY_L);
     } else {
         int dx = other->x - p->x;
         int dy = other->y - p->y;
@@ -182,28 +191,56 @@ static void updatePlayer(Player* p, Player* other, int id) {
         }
     }
 
-    p->vx = 0;
-    if (left) { p->vx = -p->speed; p->facing = -1; p->animTick++; }
-    if (right) { p->vx = p->speed; p->facing = 1; p->animTick++; }
+    if (p->grabbedTimer <= 0) {
+        p->vx = 0;
+        if (left) { p->vx = -p->speed; p->facing = -1; p->animTick++; }
+        if (right) { p->vx = p->speed; p->facing = 1; p->animTick++; }
 
-    if (jump && p->onGround) { p->vy = -p->jump; p->onGround = 0; }
-
-    if (attack && p->attackTimer <= 0) {
-        p->attackTimer = 12;
-        p->attackType = (frameCounter & 1);
-        int hx = p->facing == 1 ? p->x + p->w : p->x - 14;
-        if (p->invuln <= 0 && other->invuln <= 0 &&
-            overlap(hx, p->y + 4, 14, 20, other->x, other->y, other->w, other->h)) {
-            other->lives--;
-            other->invuln = 50;
-            other->vx = p->facing * 4;
-            other->vy = -3;
+        // Sprung mit Pfeil nach oben
+        if (jump && p->onGround) {
+            p->vy = -p->jump;
+            p->onGround = 0;
         }
-    }
 
-    if (special && p->specialTimer <= 0) {
-        p->specialTimer = 35;
-        spawnProjectile(p, id);
+        // Taste A: Schlagen und Treten im direkten Wechsel
+        if (attack && p->attackTimer <= 0) {
+            p->attackTimer = 12;
+            p->attackType = p->comboStep;
+            p->comboStep = 1 - p->comboStep; // Wechselt 0 -> 1 -> 0 -> 1
+
+            int hx = p->facing == 1 ? p->x + p->w : p->x - 16;
+            if (p->invuln <= 0 && other->invuln <= 0 &&
+                overlap(hx, p->y + 2, 16, 22, other->x, other->y, other->w, other->h)) {
+                other->lives--;
+                other->invuln = 45;
+                other->vx = p->facing * 4;
+                other->vy = -3;
+            }
+        }
+
+        // Taste B: Spezialattacke (Projektil)
+        if (special && p->specialTimer <= 0) {
+            p->specialTimer = 30;
+            spawnProjectile(p, id);
+        }
+
+        // Taste L: Gegner greifen & wegschleudern
+        if (grab && p->grabTimer <= 0) {
+            p->grabTimer = 22;
+            int gx = p->facing == 1 ? p->x + p->w - 2 : p->x - 16;
+            if (other->invuln <= 0 &&
+                overlap(gx, p->y, 18, 26, other->x, other->y, other->w, other->h)) {
+                // Gegner wird gepackt, nach vorne gezogen und weggeschleudert
+                other->x = p->facing == 1 ? p->x + p->w + 4 : p->x - other->w - 4;
+                other->y = p->y - 6;
+                other->vx = p->facing * 7;
+                other->vy = -5;
+                other->onGround = 0;
+                other->grabbedTimer = 14;
+                other->lives--;
+                other->invuln = 50;
+            }
+        }
     }
 
     p->vy += 1;
@@ -228,6 +265,7 @@ static void updatePlayer(Player* p, Player* other, int id) {
     if (p->y > SCREEN_H + 40) p->lives = 0;
     if (p->attackTimer > 0) p->attackTimer--;
     if (p->specialTimer > 0) p->specialTimer--;
+    if (p->grabTimer > 0) p->grabTimer--;
     if (p->invuln > 0) p->invuln--;
 }
 
@@ -251,8 +289,9 @@ static void updateProjectiles(void) {
 }
 
 static int getPlayerPose(Player* p) {
-    if (p->invuln > 30) return POSE_HURT;
-    if (p->specialTimer > 20) return POSE_SPECIAL;
+    if (p->grabbedTimer > 0 || p->invuln > 30) return POSE_HURT;
+    if (p->grabTimer > 8) return POSE_ROLL;
+    if (p->specialTimer > 16) return POSE_SPECIAL;
     if (p->attackTimer > 0) return p->attackType ? POSE_KICK : POSE_PUNCH;
     if (!p->onGround) return POSE_JUMP;
     if (p->vx != 0) return ((p->animTick / 5) % 2) ? POSE_RUN : POSE_IDLE;
@@ -347,6 +386,7 @@ int main(void) {
         VBlankIntrWait();
         frameCounter++;
         scanKeys();
+        u16 held = keysHeld();
         u16 keys = keysDown();
 
         switch (state) {
@@ -378,8 +418,8 @@ int main(void) {
                 break;
 
             case STATE_FIGHT:
-                updatePlayer(&p1, &p2, 1);
-                updatePlayer(&p2, &p1, 2);
+                updatePlayer(&p1, &p2, 1, held, keys);
+                updatePlayer(&p2, &p1, 2, 0, 0);
                 updateProjectiles();
                 drawFight(vram);
                 if (p1.lives <= 0 || p2.lives <= 0) {
