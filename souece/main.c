@@ -1,6 +1,4 @@
-#include <gba_input.h>
-#include <gba_video.h>
-#include <gba_interrupt.h>
+#include <gba.h>
 
 #define SCREEN_W 240
 #define SCREEN_H 160
@@ -47,15 +45,16 @@ typedef struct {
     int lives;
     int attackTimer;
     int invuln;
+    int isCPU;
+    int aiTimer;
     u16 color;
     int speed, jump;
-    u16 keyLeft, keyRight, keyJump, keyAttack;
 } Player;
 
 static Player p1, p2;
 static int selectedChar[2] = {0, 1};
-static int selectCursor = 0;
 static GameState state = STATE_MENU;
+static u32 frameCounter = 0;
 
 // ---------- Hilfsfunktionen ----------
 static void drawRect(int x, int y, int w, int h, u16 color) {
@@ -91,18 +90,58 @@ static void initPlayers(void) {
     const Character* c1 = &chars[selectedChar[0]];
     const Character* c2 = &chars[selectedChar[1]];
 
-    p1 = (Player){60, 100, 12, 16, 0, 0, 0, 1, 3, 0, 0,
-                  c1->color, c1->speed, c1->jump, KEY_A, KEY_D, KEY_W, KEY_B};
-    p2 = (Player){170, 100, 12, 16, 0, 0, 0, -1, 3, 0, 0,
-                  c2->color, c2->speed, c2->jump, KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_R};
+    // Spieler 1 (Mensch)
+    p1 = (Player){60, 100, 12, 16, 0, 0, 0, 1, 3, 0, 0, 0, 0,
+                  c1->color, c1->speed, c1->jump};
+
+    // Spieler 2 (CPU)
+    p2 = (Player){170, 100, 12, 16, 0, 0, 0, -1, 3, 0, 0, 1, 0,
+                  c2->color, c2->speed, c2->jump};
 }
 
-// ---------- Spieler-Update ----------
+// ---------- Spieler- & KI-Update ----------
 static void updatePlayer(Player* p, Player* other) {
-    int left = !(REG_KEYINPUT & p->keyLeft);
-    int right = !(REG_KEYINPUT & p->keyRight);
-    int jump = !(REG_KEYINPUT & p->keyJump);
-    int attack = !(REG_KEYINPUT & p->keyAttack);
+    int left = 0;
+    int right = 0;
+    int jump = 0;
+    int attack = 0;
+
+    if (!p->isCPU) {
+        // Steuerung für Spieler 1 (Steuerkreuz + A/B)
+        u16 held = keysHeld();
+        u16 down = keysDown();
+        left = (held & KEY_LEFT);
+        right = (held & KEY_RIGHT);
+        jump = (down & (KEY_A | KEY_UP));
+        attack = (down & KEY_B);
+    } else {
+        // Einfache KI für CPU-Gegner
+        int dx = other->x - p->x;
+        int dy = other->y - p->y;
+
+        if (p->aiTimer > 0) p->aiTimer--;
+
+        // Horizontal auf den Spieler zubewegen (mit kleinem Abstand zum Schlagen)
+        if (dx > 14) {
+            right = 1;
+        } else if (dx < -14) {
+            left = 1;
+        }
+
+        // Springen, wenn der Spieler deutlich weiter oben ist
+        if (dy < -20 && p->onGround && p->aiTimer == 0) {
+            jump = 1;
+            p->aiTimer = 25;
+        }
+
+        // Angreifen, wenn in Reichweite und auf ähnlicher Höhe
+        int distX = dx < 0 ? -dx : dx;
+        int distY = dy < 0 ? -dy : dy;
+        if (distX <= 22 && distY <= 16 && p->aiTimer == 0) {
+            attack = 1;
+            p->aiTimer = 20; // Kurze Pause zwischen Angriffen, damit die CPU fair bleibt
+        }
+    }
 
     p->vx = 0;
     if (left) { p->vx = -p->speed; p->facing = -1; }
@@ -122,6 +161,7 @@ static void updatePlayer(Player* p, Player* other) {
         }
     }
 
+    // Schwerkraft & Bewegung
     p->vy += 1;
     if (p->vy > 8) p->vy = 8;
 
@@ -170,9 +210,8 @@ static void drawSelect(void) {
     clearScreen(COL_BG);
     for (int i = 0; i < 4; i++) {
         int x = 20 + i * 52;
+        if (selectedChar[0] == i) drawRect(x - 3, 47, 46, 54, COL_WHITE);
         drawRect(x, 50, 40, 48, chars[i].color);
-        if (selectedChar[0] == i) drawRect(x - 3, 47, 46, 54, COL_P1);
-        if (selectedChar[1] == i) drawRect(x - 3, 47, 46, 54, COL_P2);
     }
 }
 
@@ -192,13 +231,15 @@ static void drawFight(void) {
     }
     drawPlayer(&p1);
     drawPlayer(&p2);
-    for (int i = 0; i < p1.lives; i++) drawRect(10 + i * 12, 5, 8, 8, COL_P1);
-    for (int i = 0; i < p2.lives; i++) drawRect(220 - i * 12, 5, 8, 8, COL_P2);
+    // Lebensanzeigen oben links (Spieler 1) & oben rechts (CPU)
+    for (int i = 0; i < p1.lives; i++) drawRect(10 + i * 12, 5, 8, 8, p1.color);
+    for (int i = 0; i < p2.lives; i++) drawRect(220 - i * 12, 5, 8, 8, p2.color);
 }
 
 static void drawResult(void) {
     clearScreen(COL_BG);
-    drawRect(60, 60, 120, 30, p1.lives > 0 ? COL_P1 : COL_P2);
+    // Zeigt die Farbe des Siegers an
+    drawRect(60, 60, 120, 30, p1.lives > 0 ? p1.color : p2.color);
 }
 
 // ---------- Hauptschleife ----------
@@ -210,28 +251,31 @@ int main(void) {
 
     while (1) {
         VBlankIntrWait();
+        frameCounter++;
         scanKeys();
         u16 keys = keysDown();
 
         switch (state) {
             case STATE_MENU:
                 drawMenu();
-                if (keys & KEY_START) state = STATE_SELECT;
+                if (keys & KEY_START) {
+                    state = STATE_SELECT;
+                }
                 break;
 
             case STATE_SELECT:
                 drawSelect();
                 if (keys & KEY_LEFT) {
-                    if (selectCursor == 0) selectedChar[0] = (selectedChar[0] + 3) % 4;
-                    else selectedChar[1] = (selectedChar[1] + 3) % 4;
+                    selectedChar[0] = (selectedChar[0] + 3) % 4;
                 }
                 if (keys & KEY_RIGHT) {
-                    if (selectCursor == 0) selectedChar[0] = (selectedChar[0] + 1) % 4;
-                    else selectedChar[1] = (selectedChar[1] + 1) % 4;
+                    selectedChar[0] = (selectedChar[0] + 1) % 4;
                 }
                 if (keys & KEY_A) {
-                    if (selectCursor == 0) selectCursor = 1;
-                    else state = STATE_STAGE;
+                    // CPU wählt zufällig einen der anderen 3 Charaktere
+                    int offset = (frameCounter % 3) + 1;
+                    selectedChar[1] = (selectedChar[0] + offset) % 4;
+                    state = STATE_STAGE;
                 }
                 break;
 
