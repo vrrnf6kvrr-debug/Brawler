@@ -9,6 +9,12 @@ extern const signed char music_data[];
 __asm__(".section .rodata\n.balign 4\n.global music_data\nmusic_data:\n.incbin \"../source/music.bin\"\n.previous\n");
 #endif
 static int stg;
+#ifdef HOST
+static uint8_t boss_data[96+36*8192];
+#else
+extern const uint8_t boss_data[];
+__asm__(".section .rodata\n.balign 4\n.global boss_data\nboss_data:\n.incbin \"../source/boss.bin\"\n.previous\n");
+#endif
 #define PLAT_Y (STAGE[stg].p[0].y)
 #define PLAT_L (STAGE[stg].p[0].l)
 #define PLAT_R (STAGE[stg].p[0].r)
@@ -97,17 +103,24 @@ static const Move MV[] = {
 typedef struct {
     int c, x, y, vx, vy, face, ground, jumps, move, mt, hitDone, stun, kmag, kdx, kdy, pct, stocks, score;
     int inv, shield, sh, dodge, roll, ledge, ledgeCd, upUsed, helpless, squat, dead, spawn, shotCd, grab, grabbed, lag, lastHit, cpu, anim, airdodged, fast;
-    int tapDir, tapT, dash, shownFrame, plat, dropT, downT, chg, charge, stored, btn, hold, airSide, palState;
+    int meter, flash, duck, landT, tapDir, tapT, dash, shownFrame, plat, dropT, downT, chg, charge, stored, btn, hold, airSide, palState;
 } Player;
 typedef struct { int on, x, y, vx, t, power; } Shot;
 
 static Player P[2]; static Shot S[2];
+typedef struct { int x,y,vx,vy,life,bank; } Part;
+static Part pt[20]; static int ptn;
+typedef struct { int type,t,x,y,vx,hit,who; } Fin;
+static Fin fin[2]; static int banner, bannerC;
+typedef struct { int on,id,x,y,hp,max,face,state,t,atk,flash,rage,hurt,frame,dead; int wx[2],won[2]; } Boss;
+static Boss B; enum { BS_WALK, BS_TELL, BS_ACT, BS_REST };
 static int camx, camy, shake, sparkX, sparkY, sparkT;
 static int state, mode, level=1, cursor, sel[2]={0,1}, pick, timeLeft, sudden, hitstop, paused, winner, stateT;
 static u32 rnd_s=12345;
 static int rnd(int n){ rnd_s=rnd_s*1103515245u+12345u; return (int)((rnd_s>>16)%n); }
 static int iabs(int v){ return v<0?-v:v; }
-enum { ST_MENU, ST_SELECT, ST_FIGHT, ST_RESULT, ST_STAGE, ST_CHALLENGER, ST_UNLOCK };
+enum { ST_MENU, ST_SELECT, ST_FIGHT, ST_RESULT, ST_STAGE, ST_CHALLENGER, ST_UNLOCK, ST_VS, ST_ADVEND };
+static int gameMode, adv, advStep, bossId, nextStg, fightMode, dummy;
 static int unlocked, wins, challenge, challenger, stagePick, keepLevel, keepSel;
 #ifdef HOST
 static uint8_t h_sram[16];
@@ -218,6 +231,7 @@ static void shapeTile(int tile,int size,int shape){
         d[((ty*tw+tx)*8)+y]=v;
     }
 }
+static void palColor(int bank,int i,u16 c){ ((vu16*)(PAL+0x200))[bank*16+i]=c; }
 static void shapePal(int bank,u16 c){
     vu16* p=(vu16*)(PAL+0x200+bank*32);
     int r=c&31,g=(c>>5)&31,b=c>>10;
@@ -262,6 +276,7 @@ static void loadStage(void){
 static void camTarget(int* tx,int* ty){
     int x=0,y=0,n=0;
     for(int i=0;i<2;i++) if(!P[i].dead){ int px=P[i].x>>8, py=P[i].y>>8; x+=px<0?0:px>384?384:px; y+=py<0?0:py>240?240:py; n++; }
+    if(B.on){ x+=B.x>>8; y+=(B.y>>8)-24; n++; }
     if(n){ x/=n; y/=n; } else { x=192; y=PLAT_Y; }
     *tx=x-120; *ty=y-96;
     if(*tx<0)*tx=0; if(*tx>144)*tx=144; if(*ty<0)*ty=0; if(*ty>96)*ty=96;
@@ -271,18 +286,27 @@ static void scroll(void){
     if(shake){ shake--; sx+=(shake&2)?2:-2; sy+=(shake&1)?1:-1; }
     REG(0x14)=sx&511; REG(0x16)=sy&255; REG(0x18)=(camx/4)&255; REG(0x1A)=(camy/4)&255;
 }
+static void barTiles(void);
 static void startFight(void){
     loadStage();
     for(int i=0;i<2;i++){ Player z={0}; P[i]=z; P[i].c=sel[i]; P[i].stocks=(sudden||mode==1)?1:3; P[i].cpu=i; P[i].shownFrame=-1; spawn(&P[i],i); S[i].on=0; loadPal(i,sel[i]); shapePal(8+i,F[sel[i]].pcol);
         shapeTile(128+i*4,16,F[sel[i]].shape); shapeTile(212+i*16,32,F[sel[i]].shape); }
     shapeTile(144,64,2); shapeTile(208,8,0); shapeTile(244,32,0);
     shapePal(10,C(8,24,31)); shapePal(11,C(31,28,4));
+    fin[0].type=fin[1].type=-1; banner=0; B.on=0; ptn=0; for(int i=0;i<20;i++) pt[i].life=0;
+    barTiles(); shapePal(9,C(20,18,14)); shapeTile(212,32,F[sel[0]].shape);
     timeLeft=sudden?0:120*60; hitstop=0; paused=0; shake=0; sparkT=0; state=ST_FIGHT; stateT=0; cls();
     camTarget(&camx,&camy); scroll();
     REG(0x00)=0x1000|0x40|0x100|0x200|0x400;
     musicStart();
 }
 
+static void emit(int x,int y,int n,int speed,int bank);
+static void thud(int sweep,int freq);
+static int onBoss(int x,int y,int w,int h);
+static void hurtBoss(int dmg,int by);
+static void startFinale(int i);
+static void barTiles(void);
 static void launch(Player* v,Player* a,int dmg,int base,int grow,int dx,int dy){
     v->pct+=dmg; if(v->pct>999) v->pct=999;
     int t=v->pct*10+v->pct*dmg*5;
@@ -290,9 +314,11 @@ static void launch(Player* v,Player* a,int dmg,int base,int grow,int dx,int dy){
     v->kmag=kb*10; v->kdx=dx; v->kdy=dy; v->stun=kb*2/5+4; v->vx=v->vy=0;
     if(dy<0){ v->ground=0; v->y-=FX(1); } else if(v->ground){ v->kdy=-dy; v->ground=0; v->y-=FX(1); }
     v->move=M_NONE; v->shield=0; v->ledge=0; v->squat=0; v->spawn=0; v->helpless=0; v->upUsed=0; v->grab=v->grabbed=0; v->dodge=v->roll=0; v->fast=0; v->jumps=airJumps(v->c);
-    v->lastHit=1; v->chg=v->charge=v->stored=0; (void)a;
+    v->lastHit=1; v->chg=v->charge=v->stored=0; v->flash=5;
+    v->meter+=dmg/2; if(v->meter>100) v->meter=100; a->meter+=dmg; if(a->meter>100) a->meter=100;
+    emit(v->x>>8,(v->y>>8)-18,dmg>9?10:5,dmg>9?700:450,11); if(kb>110) thud(0x001D,0x380);
     sparkX=v->x>>8; sparkY=(v->y>>8)-18; sparkT=8; if(kb>110) shake=12;
-    hitstop=dmg/3+2; sfx(dmg>9?0xF300:0xA100, dmg>9?0x63:0x42);
+    hitstop=dmg/2+3; if(dmg>6) shake=6+dmg/2; sfx(dmg>9?0xF300:0xA100, dmg>9?0x63:0x42);
 }
 // Treffer mit Richtung 'dir'
 static void hit(Player* v,Player* a,int dir,int dmg,int base,int grow,int dx,int dy){
@@ -323,8 +349,9 @@ static void special(Player* p,int i,int held,int dir){
 }
 
 static void ko(Player* p,Player* o){
-    p->dead=70; sfx(0xF700,0x55);
-    if(mode==0||sudden) p->stocks--;
+    p->dead=70; sfx(0xF700,0x55); thud(0x001F,0x400); shake=30;
+    { int x=p->x>>8, y=p->y>>8; x=x<camx+8?camx+8:x>camx+232?camx+232:x; y=y<camy+8?camy+8:y>camy+150?camy+150:y; emit(x,y,20,1000,11); }
+    if(fightMode==0||sudden) p->stocks--;
     else { p->score--; if(p->lastHit) o->score++; }
 }
 
@@ -338,11 +365,14 @@ static void update(int i,int held,int down){
     if(p->dropT) p->dropT--;
     if(p->dash) p->dash--;
     if(p->tapT) p->tapT--;
-    if(down&(K_LEFT|K_RIGHT)){ int d=(down&K_RIGHT)?1:-1; if(p->tapT && p->tapDir==d && !p->dash){ p->dash=20; sfx(0x6100,0x24); } p->tapDir=d; p->tapT=14; }
+    if(down&(K_LEFT|K_RIGHT)){ int d=(down&K_RIGHT)?1:-1; if(p->tapT && p->tapDir==d && !p->dash){ p->dash=20; sfx(0x6100,0x24); emit((p->x>>8)-d*10,(p->y>>8)-2,4,200,9); } p->tapDir=d; p->tapT=14; }
     if(!p->shield && p->sh<100 && !(p->anim&3)) p->sh++;
     if(p->spawn){ p->spawn--; if(!(held&(K_LEFT|K_RIGHT|K_A|K_B|K_UP|K_DOWN)) && p->spawn) return; p->spawn=0; p->inv=60; }
     if(p->grabbed){ p->grabbed--; return; }
     int dir=(held&K_RIGHT)?1:(held&K_LEFT)?-1:0;
+    p->duck=p->ground && (held&K_DOWN) && !p->stun;
+    if(fin[i].type==1) return;
+    if((down&K_SEL) && p->meter>=100 && !p->stun && !p->grabbed && fin[i].type<0){ startFinale(i); return; }
 
     if(p->grab){                                   // haelt den Gegner fest
         p->grab--;
@@ -389,6 +419,7 @@ static void update(int i,int held,int down){
                 int d=p->face; if(p->move==M_NAIR||p->move==M_DOWN||p->move==M_UPB||p->move==M_BURST) d=ox>=px?1:-1;
                 hit(o,p,d,m->dmg*f->power/100*(100+p->charge)/100,m->base*(100+p->charge/2)/100,m->grow,m->dx,m->dy); p->hitDone=1;
             }
+            if(i==0 && onBoss(hx,hy,w,m->h)){ hurtBoss(m->dmg*f->power/100*(100+p->charge)/100,0); p->hitDone=1; }
         }
         if(p->move==M_DASH && p->mt>=m->start && p->mt<=m->end){ p->vx=p->face*(850+p->charge*8); if(!p->ground) p->vy=-56; }
         else if(!p->ground) p->vx+=dir*(p->move==M_UPB?24:14); else p->vx=p->vx*3/4;
@@ -446,7 +477,7 @@ static void update(int i,int held,int down){
         if(x<q->l-2||x>q->r+2){ p->ground=0; p->jumps=airJumps(p->c); p->squat=0; p->shield=0; }
         else { p->y=FX(q->y); p->vy=0; }
     } else if(land>=0){
-        p->plat=land; p->y=FX(STAGE[stg].p[land].y); p->ground=1; p->vy=0; p->jumps=airJumps(p->c); p->upUsed=0; p->airSide=0; p->helpless=0; p->airdodged=0; p->fast=0;
+        p->plat=land; p->y=FX(STAGE[stg].p[land].y); if(p->vy>400||p->stun) emit(p->x>>8,p->y>>8,p->stun?8:3,300,9); p->ground=1; p->vy=0; p->jumps=airJumps(p->c); p->upUsed=0; p->airSide=0; p->helpless=0; p->airdodged=0; p->fast=0;
         if(p->move>=M_NAIR && p->move<=M_UPB && !p->chg && p->move!=M_SHOT){ p->move=M_NONE; p->lag=8; }
         if(p->stun>20 && p->kmag>FX(2)){ p->ground=0; p->vy=-FX(3); p->y-=FX(1); p->kmag/=2; }  // Abprallen
         else p->kmag=0;
@@ -469,10 +500,161 @@ static void update(int i,int held,int down){
 static void updateShots(void){
     for(int i=0;i<2;i++){ Shot* s=&S[i]; if(!s->on) continue;
         s->x+=s->vx; if(--s->t<=0){ s->on=0; continue; }
+        if(i==0 && onBoss((s->x>>8)-6,(s->y>>8)-6,12,12)){ hurtBoss((6+s->power/4)*F[P[i].c].power/100,0); s->on=0; continue; }
         Player *v=&P[i^1]; int dx=(s->x-v->x)>>8, dy=(v->y-s->y)>>8, r=s->power>=30?8:0;
         if(!v->dead && !v->inv && iabs(dx)<13+r && dy>-6-r && dy<F[v->c].hh+4+r){
             hit(v,&P[i],s->vx>0?1:-1,(6+s->power/4)*F[P[i].c].power/100,24+s->power/3,55+s->power/2,232,-108); s->on=0; }
     }
+}
+
+// ================= Effekte =================
+static void emit(int x,int y,int n,int speed,int bank){
+    for(int i=0;i<n;i++){ Part* q=&pt[ptn++%20]; q->x=FX(x); q->y=FX(y); q->vx=rnd(speed*2+1)-speed; q->vy=rnd(speed*2+1)-speed-speed/3; q->life=10+rnd(10); q->bank=bank; }
+}
+static void thud(int sweep,int freq){ REG(0x60)=sweep; REG(0x62)=0xF280; REG(0x64)=0x8000|freq; }
+static void drawParts(void){
+    for(int i=0;i<20;i++){ Part* q=&pt[i]; if(!q->life) continue; q->life--; q->x+=q->vx; q->y+=q->vy; q->vy+=22;
+        obj((q->x>>8)-camx-4,(q->y>>8)-camy-4,0,208,q->bank,0,0); }
+}
+// ================= Finale Attacke =================
+static const char* FIN[3]={"MEGAKUGEL","BLITZSTURM","METEORSCHAUER"};
+static void barTiles(void){
+    vu32* t=(vu32*)(VRAM+0xC000+160*32);
+    for(int n=0;n<=8;n++) for(int y=0;y<8;y++){ u32 v=0; if(y>=1&&y<=5) for(int x=0;x<8;x++) v|=(u32)((y==1||y==5)?2:x<n?1:2)<<(4*x); t[n*8+y]=v; }
+}
+static void bar(int tx,int ty,int len,int val,int max,int col){
+    int px=val*len*8/max; if(val>0&&!px) px=1;
+    for(int i=0;i<len;i++){ int n=px-i*8; n=n<0?0:n>8?8:n; TXTMAP[ty*32+tx+i]=(160+n)|(col<<12); }
+}
+static void startFinale(int i){
+    Player* p=&P[i]; Fin* f=&fin[i];
+    p->meter=0; f->type=p->c%3; f->t=0; f->hit=0; f->who=i; p->move=M_NONE; p->chg=p->charge=0; p->kmag=p->stun=0; p->shield=0;
+    banner=60; bannerC=i; hitstop=40; shake=20; p->inv=50; thud(0x0017,0x500); sfx(0xF600,0x45);
+    f->x=p->x+p->face*FX(30); f->y=p->y-FX(20); f->vx=p->face*640;
+    if(f->type==0) shapeTile(272,64,0), shapePal(8+i,F[p->c].pcol);
+}
+
+// ================= Boss =================
+#define BOSSPAL ((const u16*)boss_data)
+static const char* BNAME[3]={"GOLDKOENIG","AMETHOR","GRAUFAUST"};
+
+static void bossFrame(int pose){
+    int key=B.id*12+pose; if(key==B.frame) return; B.frame=key;
+    const u32* s=(const u32*)(boss_data+96+key*8192); vu32* d=(vu32*)(VRAM+0x10000+512*32); for(int i=0;i<2048;i++) d[i]=s[i];
+}
+static void bossPal(int red){
+    for(int k=1;k<16;k++){ u16 c=BOSSPAL[B.id*16+k]; int r=c&31,g=(c>>5)&31,b=(c>>10)&31;
+        if(red==1){ r=(r+31)/2; g=g*3/4; b=b*3/4; } if(red==2){ r=g=b=31; } palColor(1,k,C(r,g,b)); }
+}
+static void startBoss(int id){
+    Boss z={0}; B=z; B.on=1; B.id=id; B.max=B.hp=level==0?300:level==1?440:600; B.x=FX(PLAT_R-50); B.y=FX(PLAT_Y); B.face=-1; B.t=100; B.frame=-1; bossPal(0);
+}
+static void hurtBoss(int dmg,int by){
+    if(!B.on||B.dead) return;
+    B.hp-=dmg; B.flash=6; if(B.state!=BS_ACT && dmg>7) B.hurt=10;
+    P[by].meter+=dmg; if(P[by].meter>100) P[by].meter=100;
+    emit((B.x>>8)-B.face*6,(B.y>>8)-40,5,500,11); shake=4; hitstop=dmg/4+2; sfx(0xC200,0x52);
+    if(!B.rage && B.hp<=B.max/2){ B.rage=1; B.hurt=0; shake=30; banner=0; thud(0x0026,0x300); }
+    if(B.hp<=0){ B.hp=0; B.dead=110; }
+}
+// Trifft ein Rechteck den Boss?
+static int onBoss(int x,int y,int w,int h){ int bx=B.x>>8, by=B.y>>8; return B.on&&!B.dead && x<bx+26 && x+w>bx-26 && y<by && y+h>by-88; }
+static void bossHit(int dir,int dmg,int base,int grow){
+    Player* p=&P[0]; if(p->dead||p->inv) return;
+    hit(p,&P[1],dir,dmg*(10+level*2)/10,base+6,grow+level*8,209,-147); p->inv=45;
+}
+static void updateBoss(void){
+    if(!B.on) return;
+    if(B.flash) B.flash--;
+    if(B.dead){ if(B.dead%6==0){ emit((B.x>>8)+rnd(50)-25,(B.y>>8)-rnd(80),6,600,(B.dead&2)?11:10); shake=6; sfx(0xF300,0x63); } B.dead--; return; }
+    Player* p=&P[0]; int bx=B.x>>8, by=B.y>>8, px=p->x>>8, py=p->y>>8, dx=px-bx;
+    for(int k=0;k<2;k++) if(B.won[k]){ B.wx[k]+=(k?1:-1)*(B.rage?900:640); int w=B.wx[k]>>8;
+        if(iabs(px-w)<12 && py>by-14) bossHit(k?1:-1,14,45,60);
+        if((w&7)<2) emit(w,by-2,1,200,9);
+        if(w<PLAT_L-4||w>PLAT_R+4) B.won[k]=0; }
+    if(B.hurt){ B.hurt--; return; }
+    B.t--;
+    if(B.state==BS_WALK){
+        B.face=dx>0?1:-1;
+        if(iabs(dx)>44) B.x+=B.face*(B.rage?330:200);
+        if(B.t<=0){ B.atk=rnd(3); B.state=BS_TELL; B.t=B.rage?32:55; thud(0x0000,0x600); }
+    } else if(B.state==BS_TELL){
+        if(B.t<=0){ B.state=BS_ACT;
+            if(B.atk==0){ B.t=50; B.wx[0]=B.wx[1]=B.x; B.won[0]=B.won[1]=1; shake=18; thud(0x001E,0x200); }
+            else if(B.atk==1){ B.t=B.rage?26:34; sfx(0xA300,0x33); }
+            else { B.t=45; shake=10; thud(0x0016,0x680); } }
+    } else if(B.state==BS_ACT){
+        if(B.atk==1){ B.x+=B.face*(B.rage?1500:1050);
+            if(iabs(px-(B.x>>8))<30 && py>by-48) bossHit(B.face,18,50,70);
+            if((B.t&3)==0) emit(B.x>>8,by-3,2,250,9); }
+        if(B.atk==2 && B.t<38){   // Strahl in Brusthoehe: ducken oder darueber springen
+            int front=dx*B.face, top=py-(p->duck?17:32);
+            if(front>10 && top<by-24 && py>by-40) bossHit(B.face,16,45,65); }
+        if(B.t<=0){ B.state=BS_REST; B.t=B.rage?28:60; }
+    } else if(B.t<=0){ B.state=BS_WALK; B.t=(B.rage?20:45)+rnd(40); }
+    if(B.x<FX(PLAT_L+28)) B.x=FX(PLAT_L+28); if(B.x>FX(PLAT_R-28)) B.x=FX(PLAT_R-28);
+}
+static int bossPose(void){
+    static const int tell[3]={4,3,8}, act[3]={9,5,7};
+    if(B.dead||B.hurt) return 10;
+    if(B.state==BS_TELL) return tell[B.atk];
+    if(B.state==BS_ACT) return act[B.atk];
+    if(B.state==BS_REST) return B.t>40?act[B.atk]:0;
+    if(B.rage && B.t>45) return 11;
+    return ((stateT/12)&1)?1:((stateT/12)&2)?2:0;
+}
+static void drawBoss(void){
+    if(!B.on) return;
+    bossFrame(bossPose());
+    bossPal(B.flash&2?2:(B.rage || (B.state==BS_TELL&&(B.t&4)))?1:0);
+    int x=(B.x>>8)-camx, y=(B.y>>8)-camy;
+    if(B.state==BS_ACT && B.atk==2 && B.t<38 && !B.dead)
+        for(int k=34;k<260;k+=20) obj(x+B.face*k-16,y-32-16+((B.t+k/20)&1)*2,2,212,11,B.face<0,0);
+    for(int k=0;k<2;k++) if(B.won[k]) obj((B.wx[k]>>8)-camx-16,y-24,2,212,9,!k,0);
+    if(!(B.dead && (B.dead&4)))
+        for(int q=0;q<4;q++){ int col=q&1, row=q>>1, sx=x-64+(B.face<0?(1-col):col)*64; obj(sx,y-124+row*64,3,512+q*64,1,B.face<0,0); }
+    if(B.state==BS_TELL && (B.t&8)){ int m=y-106; if(m<20)m=20; int cx=x<8?8:x>232?232:x; TXTMAP[(m/8)*32+cx/8]=(40)|(RED<<12); }
+}
+static void bossHud(void){
+    text(1,0,BNAME[B.id],YELLOW); bar(1,1,28,B.hp,B.max,RED);
+    if(B.state==BS_TELL){ static const char* W[3]={"BEBEN! SPRINGEN!","ANSTURM! AUSWEICHEN!","STRAHL! DUCKEN!"}; ctext(3,W[B.atk],(stateT&8)?RED:WHITE); }
+    else if(B.rage && B.hp>B.max/2-60 && B.hp>0) ctext(3,"WUTMODUS!",RED);
+}
+
+// ================= Finale: Ablauf =================
+static void updateFinale(void){
+    for(int i=0;i<2;i++){ Fin* f=&fin[i]; if(f->type<0) continue;
+        Player *p=&P[i], *o=&P[i^1]; f->t++;
+        int boss=B.on && !B.dead && i==0;
+        int tx=boss?B.x:o->x, ty=boss?B.y-FX(40):o->y-FX(16);
+        if(!boss && o->dead){ if(f->type==1) f->type=-1; tx=f->x; ty=f->y; if(f->type<0) continue; }
+        if(f->type==0){                                   // Megakugel
+            f->x+=f->vx; if(f->y<ty) f->y+=180; else f->y-=180;
+            int x=f->x>>8,y=f->y>>8;
+            if(!f->hit){ if(boss){ if(onBoss(x-28,y-28,56,56)){ hurtBoss(55,i); f->hit=1; } }
+                else if(!o->dead&&!o->inv && iabs((o->x>>8)-x)<34 && iabs((o->y>>8)-16-y)<36){ hit(o,p,f->vx>0?1:-1,32,60,90,209,-147); f->hit=1; emit(x,y,16,800,11); shake=24; } }
+            if(f->t>100) f->type=-1;
+        } else if(f->type==1){                            // Blitzsturm
+            int dx=tx-p->x, dy=(ty+FX(16))-p->y; if(boss) dy=FX(PLAT_Y)-p->y;
+            p->x+=dx>FX(8)?FX(7):dx<-FX(8)?-FX(7):dx; p->y+=dy>FX(6)?FX(5):dy<-FX(6)?-FX(5):dy; p->vx=p->vy=0; p->face=dx>0?1:-1; p->inv=4; p->ground=0;
+            if((f->t&2)) emit(p->x>>8,(p->y>>8)-16,2,300,8+i);
+            if(iabs(dx)<FX(boss?30:14) && iabs(dy)<FX(16)){
+                if(boss){ hurtBoss(55,i); } else if(!o->inv){ hit(o,p,p->face,30,60,90,196,-165); }
+                emit(tx>>8,ty>>8,16,800,11); shake=24; f->type=-1; }
+            else if(f->t>50) f->type=-1;
+        } else {                                          // Meteorschauer
+            if(f->t%9==1 && f->hit<9){ f->x=tx+FX(rnd(61)-30); f->y=ty-FX(110); f->hit++; }
+            f->y+=FX(6); int x=f->x>>8,y=f->y>>8; if((f->t&1)) emit(x,y-10,1,100,11);
+            if(boss){ if(onBoss(x-8,y-8,16,16)){ hurtBoss(9,i); f->y+=FX(400); } }
+            else if(!o->dead&&!o->inv && iabs((o->x>>8)-x)<16 && iabs((o->y>>8)-16-y)<22){ hit(o,p,x<(o->x>>8)?1:-1,10,35,55,150,-200); o->inv=8; f->y+=FX(400); }
+            if(f->t>85) f->type=-1;
+        }
+    }
+}
+static void drawFinale(void){
+    for(int i=0;i<2;i++){ Fin* f=&fin[i]; if(f->type<0) continue; int x=(f->x>>8)-camx, y=(f->y>>8)-camy;
+        if(f->type==0) obj(x-32,y-32,3,272,8+i,f->vx<0,0);
+        if(f->type==2) obj(x-16,y-16,2,212+i*16,8+i,0,0); }
 }
 
 // ---------- Computergegner ----------
@@ -524,6 +706,7 @@ static void cpu(int me,int* held,int* down){
     if(p->ground && ((x<PLAT_L+8&&(h&K_LEFT))||(x>PLAT_R-8&&(h&K_RIGHT)))) h&=~(K_LEFT|K_RIGHT);
     if(p->ground && p->plat && dy>24) h=K_DOWN;
     *held=h|d; *down=d|(h&~prevH&(K_A|K_B)); ph[me]=h;
+    if(p->meter>=100 && level>0 && !o->dead && rnd(level==2?40:120)==0) *down|=K_SEL;
     if(p->chg){ if(p->charge<=1) gl[me]=rnd(level*25+2); if(p->charge<gl[me]) *held|=p->btn; else *held&=~p->btn; }
 }
 
@@ -558,7 +741,9 @@ static void drawFight(void){
     int tx,ty; camTarget(&tx,&ty); camx+=(tx-camx)/6+(tx>camx)-(tx<camx); camy+=(ty-camy)/6+(ty>camy)-(ty<camy); scroll();
     for(int i=0;i<2;i++){ Player* p=&P[i]; if(p->dead) continue;
         int q=animPose(p), f=p->c*64+q; if(f!=p->shownFrame){ loadFrame(i,p->c,q); p->shownFrame=f; }
-        int w=(p->chg||p->stored>=MAX_CHARGE) && (p->anim&4); if(w!=p->palState){ p->palState=w; chargePal(i,w); } }
+        if(p->flash) p->flash--;
+        int w=p->flash>1 || ((p->chg||p->stored>=MAX_CHARGE) && (p->anim&4)); if(w!=p->palState){ p->palState=w; chargePal(i,w); } }
+    drawParts(); drawFinale();
     if(sparkT){ sparkT--; obj(sparkX-camx-16,sparkY-camy-16,2,244,11,sparkT&1,0); }
     for(int i=0;i<2;i++){ Shot* s=&S[i]; if(!s->on) continue;
         int x=(s->x>>8)-camx, y=(s->y>>8)-camy;
@@ -573,6 +758,7 @@ static void drawFight(void){
         if(x<0||x>239||y<10||y>176){ int cx=x<8?8:x>232?232:x, cy=y<24?24:y>150?150:y-20;
             TXTMAP[(cy/8)*32+cx/8]=(i?1+2:1+15)|((i?RED:YELLOW)<<12); }
     }
+    drawBoss();
 }
 static void number(int tx,int ty,int v,int col){
     int d[3],n=0; do{ d[n++]=v%10; v/=10; }while(v&&n<3);
@@ -584,15 +770,19 @@ static void small(int tx,int ty,int v,int col){
 }
 static void hud(void){
     cls();
-    for(int i=0;i<2;i++){ Player* p=&P[i]; int tx=i?20:2;
+    for(int i=0;i<2;i++){ if(B.on&&i) continue; int tx=i?20:2; bar(tx,14,8,P[i].meter,100,P[i].meter>=100?((stateT&8)?WHITE:RED):YELLOW); }
+    if(P[0].meter>=100 && !B.on) ctext(13,"SELECT: FINALE!",(stateT&16)?YELLOW:WHITE);
+    if(banner){ banner--; ctext(5,F[P[bannerC].c].name,YELLOW); ctext(7,FIN[P[bannerC].c%3],(banner&4)?RED:WHITE); }
+    if(B.on) bossHud();
+    for(int i=0;i<(B.on?1:2);i++){ Player* p=&P[i]; int tx=i?20:2;
         int col=p->pct<50?WHITE:p->pct<100?YELLOW:RED;
         number(tx,17,p->pct,col);
         text(tx,15,F[p->c].name,i?RED:YELLOW);
         text(tx,16,i?"CPU":"P1",WHITE);
-        if(mode==0||sudden){ for(int k=0;k<p->stocks;k++) text(tx+4+k,16,"!",YELLOW); }
+        if(gameMode==2){} else if(fightMode==0||sudden){ for(int k=0;k<p->stocks;k++) text(tx+4+k,16,"!",YELLOW); }
         else { text(tx+4,16,"<>",WHITE); small(tx+6,16,p->score,p->score<0?RED:YELLOW); }
     }
-    if(mode==1 && !sudden){ int s=(timeLeft+59)/60; char b[5]={'0'+s/60,':','0'+(s%60)/10,'0'+s%10,0}; ctext(0,b,s<=10?RED:WHITE); }
+    if(fightMode==1 && !sudden){ int s=(timeLeft+59)/60; char b[5]={'0'+s/60,':','0'+(s%60)/10,'0'+s%10,0}; ctext(0,b,s<=10?RED:WHITE); }
     if(sudden && stateT<120) ctext(5,"SUDDEN DEATH!",RED);
     else if(!sudden && stateT<60) ctext(5,"LOS!",YELLOW);
 }
@@ -602,21 +792,20 @@ static void loadSky(int s){ vu16* bp=(vu16*)PAL; for(int i=0;i<11;i++) bp[193+i]
 static const char* MODEN[2]={"3 LEBEN","2 MINUTEN"};
 static const char* STUFEN[3]={"LEICHT","MITTEL","SCHWER"};
 static void showMenu(void){
-    musicStop(); musicPos=0; cheat=0; selPresses=0;
+    musicStop(); musicPos=0; cheat=0; selPresses=0; adv=0; B.on=0;
     cls(); REG(0x00)=0x1000|0x40|0x100|0x400; REG(0x18)=0; REG(0x1A)=0;
     loadSky(stg);
-    ctext(2,"B R A W L E R",YELLOW);
-    static const char* L[3]={"MODUS:","CPU:","SPIELEN"};
-    for(int i=0;i<3;i++){ text(5,6+i*2,cursor==i?">":" ",RED); text(7,6+i*2,L[i],WHITE); }
-    text(15,6,MODEN[mode],YELLOW); text(15,8,STUFEN[level],YELLOW);
-    if(nextLocked()>=0){ text(3,14,"SIEGE BIS HERAUSFORDERER:",WHITE); small(28,14,3-wins,YELLOW); ctext(16,"SIEGE ZAEHLEN AB MITTEL",WHITE); }
-    else ctext(14,"ALLE KAEMPFER FREI!",YELLOW);
+    ctext(1,"B R A W L E R",YELLOW);
+    static const char* L[5]={"ABENTEUER","ARCADE","TRAINING","REGELN:","CPU:"};
+    for(int i=0;i<5;i++){ int y=4+i*2+(i>2); text(7,y,cursor==i?">":" ",RED); text(9,y,L[i],cursor==i?YELLOW:WHITE); }
+    text(17,11,MODEN[mode],YELLOW); text(17,13,STUFEN[level],YELLOW);
+    if(nextLocked()>=0){ text(2,17,"SIEGE BIS HERAUSFORDERER:",WHITE); small(28,17,3-wins,YELLOW); }
+    else ctext(17,"ALLE KAEMPFER FREI!",YELLOW);
 }
 
 // ---------- Kaempfer-Auswahl: 7 x 4 Koepfe ----------
 #define COLS 7
 #define SLOTS 35
-static void palColor(int bank,int i,u16 c){ ((vu16*)(PAL+0x200))[bank*16+i]=c; }
 static void copy32(u32 tile,const unsigned int* s,int words){ vu32* d=(vu32*)(VRAM+0x10000+tile*32); for(int i=0;i<words;i++) d[i]=s[i]; }
 static void loadHeads(void){
     vu16* bp=(vu16*)PAL; for(int i=1;i<191;i++) bp[i]=head_pal[i];
@@ -699,17 +888,57 @@ static void startMatch(void){
     sudden=0; musicPos=0; if(stagePick==4) stg=rnd(NSTAGES); else stg=stagePick; startFight();
 }
 
+// ================= Ablauf: VS-Bildschirm, Abenteuer, Ergebnis =================
+static void backdrop2(void){ vu16* bp=(vu16*)PAL; for(int i=0;i<11;i++){ int v=6+(i<6?i:10-i)*3; bp[193+i]=i<6?C(v+4,1,2):C(1,3,v+2); } bp[0]=bp[193]; }
+static void bigFlip(int cx,int cy,int tile,int bank,int group){
+    if(nobj>=128) return;
+    oam[nobj].a0=((cy-64)&255)|0x300; oam[nobj].a1=((cx-64)&511)|(3<<14)|(group<<9); oam[nobj].a2=tile|(bank<<12); nobj++;
+    oam[group*4].pad=group?0xFF80:0x80; oam[group*4+1].pad=0; oam[group*4+2].pad=0; oam[group*4+3].pad=0x80;
+}
+static void enterVS(void){
+    state=ST_VS; stateT=0; musicStop(); REG(0x00)=0x80; cls(); backdrop2(); REG(0x18)=0; REG(0x1A)=0;
+    stg=stagePick==4?rnd(NSTAGES):stagePick; nextStg=stg;
+    int bossNow=adv && advStep==3;
+    loadFrame(0,sel[0],0); loadPal(0,sel[0]);
+    if(bossNow){ B.id=bossId; B.frame=-1; bossPal(0); bossFrame(0); }
+    else { loadFrame(1,sel[1],0); loadPal(1,sel[1]); }
+    REG(0x00)=0x1000|0x40|0x100|0x400; thud(0x0017,0x480);
+}
+static void drawVS(void){
+    int slide=stateT<20?(20-stateT)*9:0, bossNow=adv&&advStep==3;
+    cls();
+    if(adv){ if(bossNow) ctext(1,"BOSSKAMPF!",(stateT&8)?RED:YELLOW); else { ctext(1,"ABENTEUER",YELLOW); text(19,2,"KAMPF",WHITE); small(25,2,advStep+1,WHITE); } }
+    ctext(9,"VS",(stateT&8)?YELLOW:WHITE);
+    bigFlip(58-slide,70,0,0,0);
+    if(bossNow){ for(int q=0;q<4;q++) obj(112+slide+(1-(q&1))*64,16+(q>>1)*64,3,512+q*64,1,1,0); }
+    else bigFlip(182+slide,70,64,1,1);
+    text(1,17,F[sel[0]].name,YELLOW);
+    const char* n=bossNow?BNAME[bossId]:F[sel[1]].name; int l=0; while(n[l])l++; text(29-l,17,n,RED);
+}
+static void setupFight(void){
+    stg=nextStg; sudden=0; musicPos=0;
+    int keep=mode; if(gameMode!=1) mode=0;
+    int bossNow=adv&&advStep==3;
+    startFight(); mode=keep;
+    if(gameMode!=1){ fightMode=0; } else fightMode=mode;
+    if(adv && !bossNow){ P[0].stocks=P[1].stocks=2; }
+    if(bossNow){ startBoss(bossId); P[1].dead=1; P[0].x=FX(PLAT_L+50); bossFrame(0); }
+    if(gameMode==2){ P[0].meter=100; }
+}
+static void advOpponent(void){ int c; do c=rnd(NCHARS); while(c==sel[0]||c==sel[1]); sel[1]=c; stagePick=rnd(NSTAGES); }
+static void startAdventure(void){ adv=1; advStep=0; bossId=rnd(3); sel[1]=sel[0]; advOpponent(); enterVS(); }
+
 static void frame(int held,int down){
     stateT++;
     if(state==ST_MENU){
-        if(down&K_UP){ cursor=(cursor+2)%3; showMenu(); }
-        if(down&K_DOWN){ cursor=(cursor+1)%3; showMenu(); }
+        if(down&K_UP){ cursor=(cursor+4)%5; showMenu(); }
+        if(down&K_DOWN){ cursor=(cursor+1)%5; showMenu(); }
         if(down&(K_LEFT|K_RIGHT|K_A)){
             int s=(down&K_LEFT)?-1:1;
-            if(cursor==0){ mode^=1; showMenu(); } else if(cursor==1){ level=(level+s+3)%3; showMenu(); }
-            else if(down&K_A){ enterSelect(); return; }
+            if(cursor==3){ mode^=1; showMenu(); } else if(cursor==4){ level=(level+s+3)%3; showMenu(); }
+            else if(down&K_A){ gameMode=cursor; enterSelect(); return; }
         }
-        if(down&K_START){ enterSelect(); return; }
+        if((down&K_START) && cursor<3){ gameMode=cursor; enterSelect(); return; }
     } else if(state==ST_SELECT){
         int s=sel[pick], old=s;
         if(down&K_LEFT) s=(s%COLS==0)?s+COLS-1:s-1; if(down&K_RIGHT) s=(s%COLS==COLS-1)?s-COLS+1:s+1; if(down&K_UP) s=(s+SLOTS-COLS)%SLOTS; if(down&K_DOWN) s=(s+COLS)%SLOTS;
@@ -717,6 +946,7 @@ static void frame(int held,int down){
         if((down&K_SEL) && !cheat && ++selPresses>=3){ cheat=1; sfx(0xF700,0x22); loadHeads(); showSelect(); }
         if(down&K_B){ if(pick){ pick=0; showSelect(); } else { state=ST_MENU; showMenu(); return; } }
         if((down&(K_A|K_START)) && isOpen(sel[pick])){
+            if(gameMode==0){ startAdventure(); return; }
             if(!pick){ pick=1; sel[1]=randomOpen(); showSelect(); }
             else { stagePick=stg; enterStage(); return; }
         }
@@ -727,51 +957,72 @@ static void frame(int held,int down){
         if(down&K_LEFT) s=NX[0][s]; if(down&K_RIGHT) s=NX[1][s]; if(down&K_UP) s=NX[2][s]; if(down&K_DOWN) s=NX[3][s];
         if(s!=stagePick){ stagePick=s; sfx(0x3100,0x14); showStage(); }
         if(down&K_B){ enterSelect(); return; }
-        if(down&(K_A|K_START)){ startMatch(); return; }
+        if(down&(K_A|K_START)){ enterVS(); return; }
         drawStage();
     } else if(state==ST_CHALLENGER){
         if(nobj<128){ bigObj(172,84,0,0); bigObj(172,84,144,9); oam[0].pad=0x80; oam[3].pad=0x80; }
         ctext(1,"EIN NEUER HERAUSFORDERER!",(stateT&16)?YELLOW:WHITE);
         if(stateT>60){ ctext(18,"A: KAMPF ANNEHMEN",WHITE);
-            if(down&(K_A|K_START)){ challenge=1; keepLevel=level; keepSel=sel[1]; level=1; sel[1]=challenger; stagePick=4; startMatch(); return; } }
+            if(down&(K_A|K_START)){ challenge=1; keepLevel=level; keepSel=sel[1]; level=1; sel[1]=challenger; stagePick=4; adv=0; gameMode=1; enterVS(); return; } }
     } else if(state==ST_UNLOCK){
         bigObj(120,72,0,0);
         ctext(1,F[challenger].name,YELLOW); ctext(17,"WURDE FREIGESCHALTET!",(stateT&16)?YELLOW:WHITE);
         if(stateT>90 && (down&(K_A|K_START))){ state=ST_MENU; showMenu(); }
+    } else if(state==ST_VS){
+        drawVS();
+        if(stateT>170 || (stateT>30 && (down&(K_A|K_START)))){ setupFight(); return; }
+    } else if(state==ST_ADVEND){
+        bigObj(120,76,0,0);
+        ctext(1,"ABENTEUER GESCHAFFT!",(stateT&16)?YELLOW:WHITE); ctext(3,F[sel[0]].name,WHITE);
+        if(stateT>90){ ctext(17,"A DRUECKEN",WHITE); if(down&(K_A|K_START)){ adv=0;
+            if(!cheat && level>=1 && nextLocked()>=0){ enterChallenger(); return; }
+            state=ST_MENU; showMenu(); } }
     } else if(state==ST_FIGHT){
         if(down&K_START){ paused^=1; if(paused) musicStop(); else musicStart(); }
         if(paused){
             if(down&K_SEL){ if(challenge){ challenge=0; level=keepLevel; sel[1]=keepSel; } state=ST_MENU; showMenu(); return; }
             ctext(8,"PAUSE",YELLOW); ctext(10,"SELECT: MENUE",WHITE);
+            if(gameMode==2){ static const char* D[3]={"STEHT","SPRINGT","KAEMPFT"}; if(down&K_R) dummy=(dummy+1)%3; text(7,12,"R: GEGNER",WHITE); text(17,12,"       ",WHITE); text(17,12,D[dummy],YELLOW); }
             drawFight(); return;
         }
         if(hitstop) hitstop--;
         else {
-            int ch,cd; cpu(1,&ch,&cd);
-            update(0,held,down); update(1,ch,cd); updateShots();
-            if(mode==1 && !sudden && timeLeft>0) timeLeft--;
+            int ch=0,cd=0;
+            if(!B.on && (gameMode!=2 || dummy==2)) cpu(1,&ch,&cd);
+            if(gameMode==2 && dummy==1 && (stateT%50)==0) ch=cd=K_UP;
+            update(0,held,down); if(!B.on) update(1,ch,cd); updateShots(); updateFinale(); updateBoss();
+            if(gameMode==2){ P[0].meter=100; if(P[0].stocks<3) P[0].stocks=3; if(P[1].stocks<3) P[1].stocks=3; }
+            if(fightMode==1 && !sudden && timeLeft>0) timeLeft--;
         }
         hud(); drawFight();
         int end=0;
-        if(mode==0||sudden){ for(int i=0;i<2;i++) if(P[i].stocks<=0){ winner=i^1; end=1; } }
+        if(B.on){ if(P[0].stocks<=0){ winner=1; end=1; } else if(B.hp<=0 && !B.dead){ musicStop(); B.on=0; state=ST_ADVEND; stateT=0; cls(); nobj=0; REG(0x00)=0x1000|0x40|0x100|0x400; REG(0x18)=0; REG(0x1A)=0; backdrop(0); loadFrame(0,sel[0],11); loadPal(0,sel[0]); thud(0x0017,0x600); return; } }
+        else if(fightMode==0||sudden){ for(int i=0;i<2;i++) if(P[i].stocks<=0){ winner=i^1; end=1; } }
         else if(timeLeft<=0){
             if(P[0].score==P[1].score){ sudden=1; startFight(); return; }
             winner=P[1].score>P[0].score; end=1;
         }
         if(end){
             state=ST_RESULT; stateT=0; cls(); nobj=0; musicStop(); REG(0x00)=0x1000|0x40|0x100|0x400; REG(0x18)=0; REG(0x1A)=0;
-            loadFrame(0,P[winner].c,11); loadPal(0,P[winner].c);
+            if(B.on){ B.on=0; winner=1; loadFrame(0,sel[0],10); loadPal(0,sel[0]); }
+            else { loadFrame(0,P[winner].c,11); loadPal(0,P[winner].c); }
         }
     } else {
         obj(88,36,3,0,0,0,0);
+        if(adv){
+            ctext(2,winner?"VERLOREN!":"SIEG!",winner?RED:YELLOW);
+            if(stateT>50){ if(winner){ ctext(16,"A: NOCHMAL",WHITE); ctext(18,"B: MENUE",WHITE); if(down&K_B){ state=ST_MENU; showMenu(); } else if(down&K_A) enterVS(); }
+                else { ctext(16,"A: WEITER",WHITE); if(down&(K_A|K_START)){ advStep++; if(advStep<3) advOpponent(); else stagePick=rnd(NSTAGES); enterVS(); } } }
+        } else {
         ctext(2,winner?"CPU GEWINNT!":"DU GEWINNST!",winner?RED:YELLOW);
         ctext(4,F[P[winner].c].name,WHITE);
         if(stateT>60){ ctext(16,"A DRUECKEN",WHITE); if(down&(K_A|K_START)){
             if(challenge){ challenge=0; level=keepLevel; sel[1]=keepSel;
                 if(!winner){ enterUnlock(); return; }
-                wins=2; save(); }                       // verloren: kommt nach dem naechsten Sieg wieder
+                wins=2; save(); }
             else if(!winner && !cheat && level>=1 && nextLocked()>=0){ if(wins<3) wins++; save(); if(wins>=3){ enterChallenger(); return; } }
             state=ST_MENU; showMenu(); } }
+        }
     }
 }
 
@@ -790,7 +1041,7 @@ static void init(void){
     REG(0x0A)=0x80|(28<<8)|0x4000|2;            // BG1 Buehne 512x256
     REG(0x0C)=(3<<2)|(31<<8)|3;                 // BG2 Himmel
     REG(0x50)=0x2600; REG(0x52)=0x0A09;         // durchsichtiger Schild
-    REG(0x84)=0x80; REG(0x80)=0x8877; REG(0x82)=2;
+    REG(0x84)=0x80; REG(0x80)=0x9977; REG(0x82)=2;
     loadSave(); loadStage(); state=ST_MENU; showMenu(); flushOAM();
 }
 
