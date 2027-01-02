@@ -1,9 +1,9 @@
 // BRAWLER - GBA Kampfspiel. Grafiken liegen in art.h
 #include <stdint.h>
 #include "art.h"
-#define SAMPLE_RATE 18157
+#define SAMPLE_RATE 13379
 #ifdef HOST
-static const signed char music_data[MUSIC_LEN];
+static const signed char music_data[16];
 #else
 extern const signed char music_data[];
 __asm__(".section .rodata\n.balign 4\n.global music_data\nmusic_data:\n.incbin \"../source/music.bin\"\n.previous\n");
@@ -11,7 +11,10 @@ __asm__(".section .rodata\n.balign 4\n.global music_data\nmusic_data:\n.incbin \
 static int stg;
 #define NFRAMES (NCHARS*12+12)
 #define CHAR_BYTES (NCHARS*640+2*NFRAMES*4096+NCHARS*2*(640+16384))
-#define UI_BYTES (384+2*38400+(NCHARS+1)*528)
+#define UI_BYTES 358016
+static const int SND_OFF[8]={0,1338752,2677504,4016256,5355008,6693760,8032512,9371264};
+static const int SND_LEN[8]={1337728,1337728,1337728,1337728,1337728,1337728,1337728,1337728};
+static int snd; static uint8_t troph[6]; static int newTroph;
 static int col[2];
 #ifdef HOST
 static uint8_t char_data[CHAR_BYTES+UI_BYTES];
@@ -60,37 +63,40 @@ typedef struct { const char* name; int weight, run, jump, power, pspeed, ppose, 
 static BAL Fighter F[NCHARS] = {
  // Name  Gewicht Tempo Sprung Kraft Schuss Pose Form Farbe  Reichw Luftspr Sprint Pause Groesse  Staerke / Schwaeche
  {"DRAGO",84,375,1118,103,700,7,0,C(31,14,2),113,1,170,55,34,"LANGE REICHWEITE","LANGSAM",{27,29,20,24}},
- {"ZYRO",103,415,1153,104,950,9,0,C(8,28,31),97,2,200,32,31,"HOHE SPRUENGE","KURZE REICHWEITE",{28,18,25,29}},
- {"KAI",145,391,1125,89,800,6,1,C(31,27,8),122,1,190,50,32,"LANGE REICHWEITE","SCHWACHE SCHLAEGE",{17,36,22,25}},
+ {"ZYRO",103,415,1153,104,950,9,0,C(8,28,31),97,2,200,32,31,"HOHE SPR]NGE","KURZE REICHWEITE",{28,18,25,29}},
+ {"KAI",145,391,1125,89,800,6,1,C(31,27,8),122,1,190,50,32,"LANGE REICHWEITE","SCHWACHE SCHL[GE",{17,36,22,25}},
  {"FENRIR",79,463,1139,106,1000,6,1,C(31,4,6),90,1,220,50,32,"SEHR SCHNELL","KURZE REICHWEITE",{29,13,31,27}},
  {"VOLT",104,407,1132,103,1150,6,0,C(8,18,31),104,1,180,30,32,"STARKER ANGRIFF","KURZE REICHWEITE",{27,23,24,26}},
- {"MILO",112,415,1146,97,900,6,1,C(24,28,31),106,1,200,45,30,"HOHE SPRUENGE","SCHWACHE SCHLAEGE",{23,24,25,28}},
+ {"MILO",112,415,1146,97,900,6,1,C(24,28,31),106,1,200,45,30,"HOHE SPR]NGE","SCHWACHE SCHL[GE",{23,24,25,28}},
  {"KORU",88,383,1111,101,650,6,0,C(31,10,6),114,1,170,65,36,"LANGE REICHWEITE","LANGSAM",{26,30,21,23}},
- {"VYRA",110,399,1090,101,850,7,0,C(26,6,28),115,3,180,50,36,"LANGE REICHWEITE","SCHWACHE SPRUENGE",{26,31,23,20}},
+ {"VYRA",110,399,1090,101,850,7,0,C(26,6,28),115,3,180,50,36,"LANGE REICHWEITE","SCHWACHE SPR]NGE",{26,31,23,20}},
  {"ERPEL",74,415,1139,103,1100,6,1,C(14,24,8),101,2,190,36,30,"STARKER ANGRIFF","KURZE REICHWEITE",{27,21,25,27}},
- {"STELLA",112,391,1139,96,950,6,0,C(31,20,26),113,2,180,34,31,"LANGE REICHWEITE","SCHWACHE SCHLAEGE",{22,29,22,27}},
+ {"STELLA",112,391,1139,96,950,6,0,C(31,20,26),113,2,180,34,31,"LANGE REICHWEITE","SCHWACHE SCHL[GE",{22,29,22,27}},
  {"KIKO",94,423,1153,108,850,7,0,C(31,28,8),92,1,210,46,31,"STARKER ANGRIFF","KURZE REICHWEITE",{31,14,26,29}},
- {"TAKO",141,399,1118,87,900,6,0,C(8,28,26),124,1,190,55,31,"LANGE REICHWEITE","SCHWACHE SCHLAEGE",{16,37,23,24}},
- {"ARLEQ",112,407,1153,93,1200,6,1,C(20,28,31),110,2,200,30,33,"HOHE SPRUENGE","SCHWACHE SCHLAEGE",{20,27,24,29}},
- {"MAGMOR",120,375,1083,104,600,7,0,C(31,14,0),118,1,160,75,36,"LANGE REICHWEITE","SCHWACHE SPRUENGE",{28,33,20,19}},
- {"VIPER",104,447,1167,99,1050,6,0,C(6,31,20),94,2,210,40,31,"HOHE SPRUENGE","KURZE REICHWEITE",{24,16,29,31}},
+ {"TAKO",141,399,1118,87,900,6,0,C(8,28,26),124,1,190,55,31,"LANGE REICHWEITE","SCHWACHE SCHL[GE",{16,37,23,24}},
+ {"ARLEQ",112,407,1153,93,1200,6,1,C(20,28,31),110,2,200,30,33,"HOHE SPR]NGE","SCHWACHE SCHL[GE",{20,27,24,29}},
+ {"MAGMOR",120,375,1083,104,600,7,0,C(31,14,0),118,1,160,75,36,"LANGE REICHWEITE","SCHWACHE SPR]NGE",{28,33,20,19}},
+ {"VIPER",104,447,1167,99,1050,6,0,C(6,31,20),94,2,210,40,31,"HOHE SPR]NGE","KURZE REICHWEITE",{24,16,29,31}},
  {"HORNIX",76,431,1132,103,950,7,0,C(6,26,31),100,3,210,44,32,"STARKER ANGRIFF","KURZE REICHWEITE",{27,20,27,26}},
  {"TOKO",169,375,1097,94,750,7,1,C(14,28,10),125,1,170,55,32,"LANGE REICHWEITE","LANGSAM",{21,38,20,21}},
- {"SIMA",78,447,1160,106,800,6,1,C(24,30,31),89,2,220,50,29,"HOHE SPRUENGE","KURZE REICHWEITE",{29,12,29,30}},
+ {"SIMA",78,447,1160,106,800,6,1,C(24,30,31),89,2,220,50,29,"HOHE SPR]NGE","KURZE REICHWEITE",{29,12,29,30}},
  {"BRUNO",80,423,1132,107,850,6,0,C(31,26,8),97,1,190,60,30,"STARKER ANGRIFF","KURZE REICHWEITE",{30,18,26,26}},
- {"LUNA",137,407,1153,97,900,7,0,C(12,31,12),106,2,190,28,28,"HOHE SPRUENGE","SCHWACHE SCHLAEGE",{23,24,24,29}},
+ {"LUNA",137,407,1153,97,900,7,0,C(12,31,12),106,2,190,28,28,"HOHE SPR]NGE","SCHWACHE SCHL[GE",{23,24,24,29}},
  {"NOCTUA",76,423,1132,101,1100,6,1,C(31,24,4),103,2,200,42,32,"STARKER ANGRIFF","KURZE REICHWEITE",{26,22,26,26}},
  {"RUNAR",80,391,1111,100,800,6,1,C(16,30,31),114,1,180,55,30,"LANGE REICHWEITE","LANGSAM",{25,30,22,23}},
- {"FINN",140,399,1132,94,900,7,0,C(31,24,6),114,1,200,44,32,"LANGE REICHWEITE","SCHWACHE SCHLAEGE",{21,30,23,26}},
+ {"FINN",140,399,1132,94,900,7,0,C(31,24,6),114,1,200,44,32,"LANGE REICHWEITE","SCHWACHE SCHL[GE",{21,30,23,26}},
  {"BLITZ",67,455,1153,103,1100,7,0,C(10,26,31),92,2,220,34,29,"SEHR SCHNELL","KURZE REICHWEITE",{27,14,30,29}},
  {"BLUBB",71,391,1111,118,750,6,0,C(8,31,26),96,3,180,50,26,"STARKER ANGRIFF","KURZE REICHWEITE",{38,17,22,23}},
  {"PIXO",106,399,1125,101,1250,6,0,C(8,30,31),108,2,180,32,32,"STARKER ANGRIFF","LANGSAM",{26,26,23,25}},
  {"TURBO",77,471,1104,103,650,6,0,C(31,16,0),99,1,210,70,33,"SEHR SCHNELL","KURZE REICHWEITE",{27,19,32,22}},
  {"KAGE",109,455,1160,99,1150,6,1,C(31,6,8),94,2,220,32,32,"SEHR SCHNELL","KURZE REICHWEITE",{24,16,30,30}},
  {"BRUMM",114,399,1111,100,800,6,0,C(8,16,31),113,2,180,50,35,"LANGE REICHWEITE","LANGSAM",{25,29,23,23}},
- {"CELIA",112,391,1125,96,1000,6,0,C(31,28,10),115,2,190,36,32,"LANGE REICHWEITE","SCHWACHE SCHLAEGE",{22,31,22,25}},
+ {"CELIA",112,391,1125,96,1000,6,0,C(31,28,10),115,2,190,36,32,"LANGE REICHWEITE","SCHWACHE SCHL[GE",{22,31,22,25}},
  {"SAPHIR",92,375,1090,103,650,6,0,C(6,22,31),118,1,170,70,36,"LANGE REICHWEITE","LANGSAM",{27,33,20,20}},
- {"ULFRIK",156,447,1132,94,700,7,1,C(24,24,26),106,1,210,55,35,"SEHR SCHNELL","SCHWACHE SCHLAEGE",{21,24,29,26}},
+ {"ULFRIK",156,447,1132,94,700,7,1,C(24,24,26),106,1,210,55,35,"SEHR SCHNELL","SCHWACHE SCHL[GE",{21,24,29,26}},
+ {"ANUBIS",104,415,1132,103,900,7,1,C(31,24,6),118,1,195,40,33,"LANGE REICHWEITE","LANGSAM",{24,33,21,22}},
+ {"RONIN",98,439,1125,107,950,7,1,C(8,28,28),112,1,200,44,33,"STARKER ANGRIFF","SCHWACHE SPR]NGE",{30,29,24,17}},
+ {"HOPPER",100,431,1167,104,800,7,0,C(31,8,6),100,2,200,50,32,"HOHE SPR]NGE","KURZE REICHWEITE",{23,18,27,32}},
 };
 #define NBASE 6
 static int airJumps(int c){ return F[c].airj; }
@@ -120,6 +126,8 @@ typedef struct {
 } Player;
 typedef struct { int on, x, y, vx, t, power; } Shot;
 
+#define NBOSS 9
+static const char* BNAME[NBOSS]={"GOLDKOENIG","AMETHOR","GRAUFAUST","PILZBART","GRIMBOR","WAMPUS","GLUTRAX","MORTIS","TAURON"};
 static Player P[2]; static Shot S[2];
 typedef struct { int x,y,vx,vy,life,bank; } Part;
 static Part pt[20]; static int ptn;
@@ -134,18 +142,21 @@ static int state, mode, level=1, cursor, sel[2]={0,1}, pick, timeLeft, sudden, h
 static u32 rnd_s=12345;
 static int rnd(int n){ rnd_s=rnd_s*1103515245u+12345u; return (int)((rnd_s>>16)%n); }
 static int iabs(int v){ return v<0?-v:v; }
-enum { ST_MENU, ST_SELECT, ST_FIGHT, ST_RESULT, ST_STAGE, ST_CHALLENGER, ST_UNLOCK, ST_VS, ST_ADVEND };
+enum { ST_MENU, ST_SELECT, ST_FIGHT, ST_RESULT, ST_STAGE, ST_CHALLENGER, ST_UNLOCK, ST_VS, ST_ADVEND, ST_GALLERY };
 static int trainFin=1, gameMode, adv, advStep, bossId, nextStg, fightMode, dummy;
 static int unlocked, wins, challenge, challenger, stagePick, keepLevel, keepSel;
 #ifdef HOST
-static uint8_t h_sram[16];
+static uint8_t h_sram[32];
 #define SRAM h_sram
 #else
 #define SRAM ((volatile uint8_t*)0x0E000000)
 __attribute__((used,aligned(4))) static const char saveTag[]="SRAM_V113";   // damit Emulatoren speichern
 #endif
 static void save(void){ SRAM[0]='B'; SRAM[1]='2'; SRAM[2]=unlocked; SRAM[3]=wins; SRAM[4]=unlocked^wins^0x5A; }
-static void loadSave(void){ unlocked=wins=0; if(SRAM[0]=='B' && (SRAM[1]=='2'||SRAM[1]=='R') && (SRAM[2]^SRAM[3]^0x5A)==SRAM[4]){
+static void saveTroph(void){ uint8_t c=0xA5; for(int i=0;i<6;i++){ SRAM[8+i]=troph[i]; c^=troph[i]; } SRAM[14]=c; }
+static void loadTroph(void){ uint8_t c=0xA5; for(int i=0;i<6;i++){ troph[i]=SRAM[8+i]; c^=troph[i]; } if(c!=SRAM[14]) for(int i=0;i<6;i++) troph[i]=0; }
+static void giveTrophy(int i){ if(!((troph[i>>3]>>(i&7))&1)){ troph[i>>3]|=1<<(i&7); newTroph++; } }
+static void loadSave(void){ loadTroph(); unlocked=wins=0; if(SRAM[0]=='B' && (SRAM[1]=='2'||SRAM[1]=='R') && (SRAM[2]^SRAM[3]^0x5A)==SRAM[4]){
     unlocked=SRAM[2]; wins=SRAM[3]; if(SRAM[1]=='R') unlocked=(unlocked&1)+((unlocked>>1)&1); } }    // alter Spielstand
 static int cheat, selPresses;
 static int isOpen(int c){ return c<NCHARS && (cheat || c<NBASE+unlocked); }
@@ -282,7 +293,7 @@ static int musicOn, musicPos; static u16 musicLast;
 #ifdef HOST
 static void dmaStart(int pos){ (void)pos; }
 #else
-static void dmaStart(int pos){ REG(0xC6)=0; *(vu32*)(IO+0xBC)=(u32)(music_data+pos); *(vu32*)(IO+0xC0)=(u32)(IO+0xA0); REG(0xC6)=0xB640; }
+static void dmaStart(int pos){ REG(0xC6)=0; *(vu32*)(IO+0xBC)=(u32)(music_data+SND_OFF[snd]+pos); *(vu32*)(IO+0xC0)=(u32)(IO+0xA0); REG(0xC6)=0xB640; }
 #endif
 static void musicStop(void){ REG(0xC6)=0; REG(0x102)=0; REG(0x106)=0; musicOn=0; }
 static void musicStart(void){
@@ -295,7 +306,7 @@ static void musicStart(void){
 static void musicTick(void){
     if(!musicOn) return;
     u16 now=REG(0x104); musicPos+=(u16)(now-musicLast); musicLast=now;
-    if(musicPos>=MUSIC_LEN-640){ musicPos=0; dmaStart(0); }
+    if(musicPos>=SND_LEN[snd]-448){ musicPos=0; dmaStart(0); }
 }
 
 static void loadStage(void){
@@ -569,8 +580,6 @@ static void startFinale(int i){
 
 // ================= Boss =================
 #define BOSSPAL ((const u16*)boss_data)
-#define NBOSS 9
-static const char* BNAME[NBOSS]={"GOLDKOENIG","AMETHOR","GRAUFAUST","PILZBART","GRIMBOR","WAMPUS","GLUTRAX","MORTIS","TAURON"};
 
 static void bossFrame(int pose){
     int key=B.id*12+pose; if(key==B.frame) return; B.frame=key;
@@ -694,57 +703,94 @@ static void drawFinale(void){
         if(f->type==2) for(int k=0;k<6;k++) if(met[i][k].on) obj((met[i][k].x>>8)-camx-16,(met[i][k].y>>8)-camy-16,2,212+i*16,2+i,0,0); }
 }
 
-// ---------- Computergegner ----------
+// ---------- Computergegner: haelt Abstand, greift an, zieht sich zurueck ----------
+enum { AI_NEUTRAL, AI_ATTACK, AI_RETREAT, AI_DEFEND };
 static void cpu(int me,int* held,int* down){
-    Player *p=&P[me], *o=&P[me^1]; static int hs[2], th[2], ph[2], gl[2];
-    int h=hs[me], think=th[me], prevH=ph[me];
-    int x=p->x>>8, y=p->y>>8, dx=(o->x>>8)-x, dy=(o->y>>8)-y, d=0;
-    int react=level==0?26:level==1?13:6;
+    Player *p=&P[me], *o=&P[me^1];
+    static int hs[2], ph[2], gl[2], it[2], tm[2], think[2], dist[2], wasMove[2], swing[2];
+    int x=p->x>>8, y=p->y>>8, ox=o->x>>8, dx=ox-x, dy=(o->y>>8)-y, ad=iabs(dx), d=0, h=hs[me];
+    int react=level==0?24:level==1?13:6;
+    int toward=dx>0?K_RIGHT:K_LEFT, away=dx>0?K_LEFT:K_RIGHT, facing=(dx>0)==(p->face>0);
+    int reach=SZ(24)*F[p->c].range/100;
     *held=0; *down=0;
     if(p->dead) return;
-    hs[me]=h;
     if(p->spawn){ if(p->spawn<100) *held=K_LEFT; return; }
-    if(p->ledge){ if(p->ledge>20+rnd(20)) *down=K_UP; return; }
+    if(p->ledge){ if(p->ledge>20+rnd(30)) *down=rnd(4)?K_UP:K_DOWN; return; }
     if(p->grab){ if(p->grab<30) *down=dx>0?K_RIGHT:K_LEFT; return; }
-    if(!p->ground && (x<PLAT_L+2||x>PLAT_R-2)){       // zurueck zur Buehne
+    if(!p->ground && (x<PLAT_L+2||x>PLAT_R-2)){              // zurueck zur Buehne
         *held=x<192?K_RIGHT:K_LEFT;
         if(p->vy>0 && y>PLAT_Y-8 && !p->stun){
             if(p->jumps) *down=K_UP;
             else if(!p->airSide && level>0 && (x<PLAT_L-20||x>PLAT_R+20)) *down=K_B;
-            else if(!p->upUsed && y>PLAT_Y+6 && (level>0||rnd(8)==0)){ *held|=K_UP; *down=K_B; }
-        }
-        return;
+            else if(!p->upUsed && y>PLAT_Y+6 && (level>0||rnd(8)==0)){ *held|=K_UP; *down=K_B; } }
+        it[me]=AI_RETREAT; tm[me]=20; ph[me]=0; return;
     }
-    --think; th[me]=think;
-    if(think<=0){
-        think=react+rnd(react); h=0;
-        int ad=iabs(dx);
-        if(o->dead){ h=x<192?K_RIGHT:K_LEFT; if(iabs(x-192)<15) h=0; }
-        else if(ad<40 && iabs(dy)<40){
-            int r=rnd(100);
-            h=dx>0?K_RIGHT:K_LEFT; if((dx>0)==(p->face>0)) h=0;
-            if(level==0 && r<45){}
-            else if(r<30) d=K_A;
-            else if(r<50){ h=dx>0?K_RIGHT:K_LEFT; d=K_A; }
-            else if(r<60){ h=K_DOWN; d=K_A; }
-            else if(r<68) d=K_L;
-            else if(r<80 && level>0) h=K_R;
-            else if(r<88 && level>0){ h=K_DOWN; d=K_B; }
-            else if(dy<-16) d=K_UP;
-            else d=K_A;
-        } else {
-            h=dx>0?K_RIGHT:K_LEFT;
-            if(ad>80 && iabs(dy)<24 && rnd(100)<20+level*10){ d=K_B; h=0; }
-            else if(ad<70 && ad>40 && iabs(dy)<20 && level>0 && rnd(100)<12) d=K_B;
-            else if(dy<-26 && ad<60) d=K_UP;
+    if(tm[me]) tm[me]--;
+    // nach jedem Angriff erst einmal Luft holen
+    if(wasMove[me] && p->move==M_NONE){ swing[me]=0; if(rnd(100)<62){ it[me]=AI_RETREAT; tm[me]=(level==2?10:14)+rnd(20); } else { it[me]=AI_ATTACK; tm[me]=30; } }
+    wasMove[me]=(p->move!=M_NONE);
+    if(--think[me]<=0){
+        think[me]=react+rnd(react);
+        int oOff=!o->dead && (ox<PLAT_L-4||ox>PLAT_R+4);
+        int danger=!o->dead && o->move!=M_NONE && ad<56 && iabs(dy)<36;
+        int punish=!o->dead && (o->lag>6 || (o->move!=M_NONE && o->mt>MV[o->move].end)) && ad<90;
+        h=0;
+        if(o->dead){ it[me]=AI_NEUTRAL; h=x<192?K_RIGHT:K_LEFT; if(iabs(x-192)<30) h=rnd(6)?0:K_UP; }
+        else if(danger && rnd(100)<25+level*22){ it[me]=AI_DEFEND; tm[me]=12+rnd(14);
+            int r=rnd(100); if(r<45) h=K_R; else if(r<70){ h=K_R|away; } else if(r<88){ h=away; d=K_UP; } else { h=away; } }
+        else if(oOff){                                        // an der Kante lauern
+            int edge=ox<192?PLAT_L+22:PLAT_R-22;
+            if(iabs(x-edge)>8) h=x<edge?K_RIGHT:K_LEFT;
+            else if(!facing) h=toward;
+            else if(rnd(100)<20+level*15) d=(ad<reach+10)?K_A:K_B, h=(ad<reach+10)?toward:0; }
+        else {
+            if(punish && level>0 && rnd(100)<40+level*20){ it[me]=AI_ATTACK; tm[me]=50; }
+            if(!tm[me]){                                      // neue Absicht
+                int r=rnd(100), agg=62+level*13;
+                if(r<agg){ it[me]=AI_ATTACK; tm[me]=60+rnd(45); }
+                else if(r<agg+15){ it[me]=AI_RETREAT; tm[me]=15+rnd(25); }
+                else { it[me]=AI_NEUTRAL; tm[me]=16+rnd(26); dist[me]=52+rnd(40); } }
+            if(it[me]==AI_NEUTRAL){                           // Abstand halten
+                int r=rnd(100);
+                if(ad>dist[me]+14) h=toward; else if(ad<dist[me]-14) h=away; else if(!facing) h=toward;
+                if(r<12) d=K_UP;
+                else if(r<12+level*9 && ad>70 && iabs(dy)<24 && facing){ d=K_B; h=0; }
+                else if(ad<reach+6 && iabs(dy)<30 && r<70){ d=K_A; h=rnd(2)?toward:0; } }
+            else if(it[me]==AI_RETREAT){
+                h=ad<90?away:0;
+                if((dx>0 && x<PLAT_L+34)||(dx<0 && x>PLAT_R-34)){ h=rnd(2)?toward:0; if(rnd(2)) d=K_UP; }   // nicht in die Ecke
+                else if(rnd(100)<16) d=K_UP;
+                if(ad>70 && iabs(dy)<24 && facing && level>0 && rnd(100)<18){ d=K_B; h=0; } }
+            else if(it[me]==AI_ATTACK){
+                if(ad<reach+8 && iabs(dy)<34){
+                    int r=rnd(100); h=facing?0:toward;
+                    if(level==0 && r<35){}
+                    else if(r<24) d=K_A, h=0;
+                    else if(r<50) d=K_A, h=toward;
+                    else if(r<60) d=K_A, h=K_DOWN;
+                    else if(r<68) d=K_L;
+                    else if(r<80) d=K_UP, h=toward;
+                    else if(r<86 && level>0) h=K_DOWN, d=K_B;
+                    else d=K_A;
+                    if(d&(K_A|K_B|K_L)) swing[me]++;
+                } else {
+                    h=toward;
+                    if(dy<-24 && ad<70) d=K_UP;
+                    else if(ad>44 && ad<80 && iabs(dy)<24 && level>0 && rnd(100)<14) d=K_B;
+                    else if(ad<60 && rnd(100)<18) d=K_UP;       // Luftangriff vorbereiten
+                }
+                if(!p->ground && ad<reach+16 && iabs(dy)<40) d=K_A;
+            }
         }
     }
-    hs[me]=h; th[me]=think;
+    if(it[me]==AI_DEFEND && !tm[me]){ it[me]=AI_ATTACK; tm[me]=30; h=0; }
     if(p->ground && ((x<PLAT_L+8&&(h&K_LEFT))||(x>PLAT_R-8&&(h&K_RIGHT)))) h&=~(K_LEFT|K_RIGHT);
     if(p->ground && p->plat && dy>24) h=K_DOWN;
-    *held=h|d; *down=d|(h&~prevH&(K_A|K_B)); ph[me]=h;
-    if(p->meter>=MFULL && level>0 && !o->dead && rnd(level==2?40:120)==0){ *down|=K_B; *held|=K_B|K_DOWN; }
+    hs[me]=h;
+    *held=h|d; *down=d|(h&~ph[me]&(K_A|K_B|K_R|K_DOWN)); ph[me]=h;
+    if(p->meter>=MFULL && level>0 && !o->dead && ad<130 && rnd(level==2?40:120)==0){ *down|=K_B; *held|=K_B|K_DOWN; }
     if(p->chg){ if(p->charge<=1) gl[me]=rnd(level*25+2); if(p->charge<gl[me]) *held|=p->btn; else *held&=~p->btn; }
+    hs[me]&=~(K_A|K_B); 
 }
 
 // ---------- Zeichnen ----------
@@ -833,11 +879,11 @@ static void showMenu(void){
     cls(); REG(0x00)=0x1000|0x40|0x100|0x400; REG(0x18)=0; REG(0x1A)=0;
     loadSky(stg);
     ctext(1,"B R A W L E R",YELLOW);
-    static const char* L[6]={"ABENTEUER","ARCADE","TRAINING","REGELN:","CPU:","FIGUREN:"};
-    for(int i=0;i<6;i++){ int y=4+i*2+(i>2); text(7,y,cursor==i?">":" ",RED); text(9,y,L[i],cursor==i?YELLOW:WHITE); }
-    text(17,11,MODEN[mode],YELLOW); text(17,13,STUFEN[level],YELLOW); text(18,15,bigger?"GROSS":"NORMAL",YELLOW);
-    if(nextLocked()>=0){ text(2,17,"SIEGE BIS HERAUSFORDERER:",WHITE); small(28,17,3-wins,YELLOW); }
-    else ctext(17,"ALLE KAEMPFER FREI!",YELLOW);
+    static const char* L[7]={"ABENTEUER","ARCADE","TRAINING","GALERIE","REGELN:","CPU:","FIGUREN:"};
+    for(int i=0;i<7;i++){ int y=3+i*2+(i>3); text(7,y,cursor==i?">":" ",RED); text(9,y,L[i],cursor==i?YELLOW:WHITE); }
+    text(17,12,MODEN[mode],YELLOW); text(17,14,STUFEN[level],YELLOW); text(18,16,bigger?"GROSS":"NORMAL",YELLOW);
+    if(nextLocked()>=0){ text(2,18,"SIEGE BIS HERAUSFORDERER:",WHITE); small(28,18,3-wins,YELLOW); }
+    else ctext(18,"ALLE KAEMPFER FREI!",YELLOW);
 }
 
 static void copy32(u32 tile,const unsigned int* s,int words){ vu32* d=(vu32*)(VRAM+0x10000+tile*32); for(int i=0;i<words;i++) d[i]=s[i]; }
@@ -846,7 +892,8 @@ static const short TX[5]={20,92,20,92,168}, TY[5]={30,30,78,78,54};
 static void showStage(void){
     cls(); ctext(1,"WAEHLE DAS LEVEL",YELLOW);
     bigQ((TX[4]+24)/8,(TY[4]+8)/8); text((TX[4]+8)/8,(TY[4]+32)/8+1,"ZUFALL",stagePick==4?YELLOW:WHITE);
-    ctext(16,stagePick<4?STAGE[stagePick].name:"ZUFALL",YELLOW);
+    ctext(15,stagePick<4?STAGE[stagePick].name:"ZUFALL",YELLOW);
+    { char t[10]="SOUND 1"; t[6]='1'+snd; ctext(17,t,WHITE); ctext(19,"L-R: SOUND WAEHLEN",WHITE); text(10,17,"<",RED); text(19,17,">",RED); }
 }
 static void drawStage(void){
     for(int i=0;i<5;i++){
@@ -858,7 +905,7 @@ static void drawStage(void){
 static void cursorTiles(void);
 static void enterStage(void){
     state=ST_STAGE; REG(0x00)=0x1000|0x40|0x100|0x400; loadSky(stg);
-    cursorTiles();
+    musicStop(); musicPos=0; musicStart();
     { vu32* d=(vu32*)(VRAM+0x10000+640*32); for(int t=0;t<16;t++) for(int y=0;y<8;y++){ u32 v=0; for(int x=0;x<8;x++){ int px=(t%4)*8+x, py=(t/4)*8+y; v|=(u32)((px<2||py<2||px>29||py>29)?2:1)<<(4*x); } d[t*8+y]=v; }
       palColor(8,1,C(5,5,8)); }
     for(int i=0;i<4;i++){ copy32(768+i*32,&thumb_gfx[i*256],256); for(int k=0;k<16;k++) palColor(10+i,k,thumb_pal[i*16+k]); }
@@ -919,7 +966,8 @@ static void drawVS(void){
     const char* n=bossNow?BNAME[bossId]:F[sel[1]].name; int l=0; while(n[l])l++; text(29-l,17,n,RED);
 }
 static void setupFight(void){
-    stg=nextStg; sudden=0; musicPos=0;
+    stg=nextStg; sudden=0; musicStop(); musicPos=0;
+    if(adv){ static const uint8_t N[6]={0,1,2,3,5,6}; snd=(advStep==3)?(rnd(2)?4:7):N[rnd(6)]; }
     int keep=mode; if(gameMode!=1) mode=0;
     int bossNow=adv&&advStep==3;
     startFight(); mode=keep;
@@ -931,49 +979,62 @@ static void setupFight(void){
 static void advOpponent(void){ int c; do c=rnd(NCHARS); while(c==sel[0]||c==sel[1]); sel[1]=c; stagePick=rnd(NSTAGES); }
 static void startAdventure(void){ adv=1; advStep=0; bossId=rnd(9); sel[1]=sel[0]; advOpponent(); enterVS(); }
 
-// ---------- Kaempfer-Auswahl (nach dem Entwurf) ----------
+// ---------- Kaempfer-Auswahl und Galerie (nach dem Entwurf) ----------
 #define COLS 7
 #define SLOTS 35
 #define UI (char_data+CHAR_BYTES)
-static int opt, optRow;
+#define U_BASE 384
+#define U_TILE 77184
+#define U_NAME 94608
+#define U_CUR 123728
+#define U_GPAL 124752
+#define U_GBASE 125136
+#define U_GSM 163536
+#define U_GBIG 177792
+static int opt, optRow, gal;
 static void fbSet(int x,int y,int c){
     if((unsigned)x>=240||(unsigned)y>=160) return;
     int o=((y>>3)*30+(x>>3))*64+(y&7)*8+(x&7); vu16* p=(vu16*)(VRAM+(o&~1));
     *p=(o&1)?((*p&0x00FF)|(c<<8)):((*p&0xFF00)|c);
 }
 static void fbRect(int x,int y,int w,int h,int c){ for(int j=0;j<h;j++) for(int i=0;i<w;i++) fbSet(x+i,y+j,c); }
-static const char SG[]="ABCDEFGHIKLMNOPRSTUVWZ0123456789:>-./";
+static void fbImg(int x,int y,const uint8_t* s,int w,int h){ for(int j=0;j<h;j++) for(int i=0;i<w;i++) fbSet(x+i,y+j,s[j*w+i]); }
+// '[' = Ae, ']' = Ue
+static const char SG[]="ABCDEFGHIKLMNOPRSTUVWZ0123456789:>-./+";
 static const u16 SF[]={0x2BED,0x6BAE,0x3923,0x6B6E,0x79A7,0x79A4,0x396B,0x5BED,0x7497,0x5BAD,0x4927,0x5FED,0x6B6D,0x2B6A,0x6BA4,0x6BAD,0x388E,0x7492,0x5B6F,0x5B6A,0x5BFD,0x72A7,
-    0x7B6F,0x2C97,0x62A7,0x628E,0x5BC9,0x79CF,0x39EF,0x72A4,0x7BEF,0x7BCE,0x0410,0x4454,0x01C0,0x0002,0x12A4};
+    0x7B6F,0x2C97,0x62A7,0x628E,0x5BC9,0x79CF,0x39EF,0x72A4,0x7BEF,0x7BCE,0x0410,0x4454,0x01C0,0x0002,0x12A4,0x05D0};
 static void fbText(int x,int y,const char* s,int c,int sc){
-    for(;*s;s++,x+=4*sc){ for(int g=0;SG[g];g++) if(SG[g]==*s){ for(int i=0;i<15;i++) if((SF[g]>>(14-i))&1) fbRect(x+(i%3)*sc,y+(i/3)*sc,sc,sc,c); break; } }
+    for(;*s;s++,x+=4*sc){ char ch=*s; int um=0; if(ch=='['){ch='A';um=1;} if(ch==']'){ch='U';um=1;}
+        for(int g=0;SG[g];g++) if(SG[g]==ch){ for(int i=um?3:0;i<15;i++) if((SF[g]>>(14-i))&1) fbRect(x+(i%3)*sc,y+(i/3)*sc,sc,sc,c); break; }
+        if(um){ fbRect(x,y-sc+1,sc,sc,c); fbRect(x+2*sc,y-sc+1,sc,sc,c); } }
 }
 static void fbNum(int x,int y,int v,int c){ char b[3]={'0'+v/10,'0'+v%10,0}; fbText(x,y,b,c,1); }
+static int slen(const char* s){ int n=0; while(s[n]) n++; return n; }
 enum { U_WHITE=1,U_DARK,U_YELLOW,U_RED,U_GREEN,U_PANEL,U_GRID,U_CYAN,U_ORANGE,U_DGREEN,U_DRED,U_GREY };
-static void drawHeads(void){
-    const uint8_t* h=UI+384+2*38400;
-    for(int i=0;i<SLOTS;i++){ const uint8_t* s=h+(isOpen(i)?i:NCHARS)*528; for(int y=0;y<24;y++) for(int x=0;x<22;x++) fbSet(1+(i%COLS)*22+x,16+(i/COLS)*26+y,s[y*22+x]); }
+static int slotX(int i){ return 7+(i%COLS)*23; }
+static int slotY(int i){ return 18+(i/COLS)*24; }
+static void drawHeads(void){ for(int i=0;i<SLOTS;i++) fbImg(slotX(i),slotY(i),UI+U_TILE+(isOpen(i)?i:NCHARS)*484,22,22); }
+static void restore(const uint8_t* b,int x0,int y0,int x1,int y1){
+    for(int y=y0;y<y1;y++) for(int x=x0&~1;x<x1;x+=2){ int o=((y>>3)*30+(x>>3))*64+(y&7)*8+(x&7); *(vu16*)(VRAM+o)=b[o]|(b[o+1]<<8); }
 }
 static void drawPanel(void){
-    const uint8_t* b=UI+384+pick*38400;
-    for(int y=15;y<147;y++) for(int x=156;x<240;x+=2){ int o=((y>>3)*30+(x>>3))*64+(y&7)*8+(x&7); *(vu16*)(VRAM+o)=b[o]|(b[o+1]<<8); }
+    restore(UI+U_BASE+pick*38400,170,16,240,146);
     int c=sel[pick];
+    if(!isOpen(c)){ fbText(189,91,"GESPERRT",U_RED,1); fbText(183,112,"BESIEGE DEN",U_WHITE,1); fbText(177,121,"HERAUSFORDERER",U_WHITE,1); return; }
     loadFrame(pick,c,0); loadPal(pick,c);
-    fbText(161,66,pick?"CPU":"P1",U_RED,1);
-    if(!isOpen(c)){ fbText(174,77,"GESPERRT",U_RED,1); fbText(164,95,"BESIEGE DEN",U_WHITE,1); fbText(164,102,"HERAUSFORDERER",U_WHITE,1); return; }
-    { char f[8]="FARBE 1"; f[6]='1'+col[pick]; fbText(207,66,f,U_WHITE,1); }
-    int n=0; while(F[c].name[n]) n++; fbText(199-n*4+1,75,F[c].name,U_ORANGE,2);
+    { char f[8]="FARBE 1"; f[6]='1'+col[pick]; fbText(209,20,f,U_WHITE,1); }
+    fbImg(173,87,UI+U_NAME+c*832,64,13);
     static const char* L[4]={"ANGRIFF","REICHWEITE","TEMPO","SPRUNG"}; static const int BC[4]={U_RED,U_GREEN,U_YELLOW,U_CYAN};
     const int* st=F[c].st;
-    for(int i=0;i<4;i++){ int y=88+i*9; fbText(186,y,L[i],U_WHITE,1); fbRect(186,y+6,40,2,U_DARK); fbRect(186,y+6,st[i],2,BC[i]); fbNum(229,y+2,st[i],BC[i]); }
-    int cx=171, cy=104;                       // Netzdiagramm
-    int up=st[0]*12/40, ri=st[1]*12/40, dn=st[2]*12/40, le=st[3]*12/40;
-    for(int dy=-12;dy<=12;dy++) for(int dx=-12;dx<=12;dx++){
-        int a=iabs(dx),bb=iabs(dy), rx=dx>0?ri:le, ry=dy>0?dn:up;
-        if(a+bb==12) fbSet(cx+dx,cy+dy,U_GRID); else if(a+bb==6||!a||!bb) fbSet(cx+dx,cy+dy,U_GRID);
-        if(a*ry+bb*rx<=rx*ry && rx && ry) fbSet(cx+dx,cy+dy,(a*ry+bb*rx>rx*ry-rx-1)?U_GREEN:U_DGREEN); }
-    fbRect(160,127,3,1,U_GREEN); fbRect(161,126,1,3,U_GREEN); fbText(165,125,F[c].plus,U_GREEN,1);
-    fbRect(160,136,3,1,U_RED); fbText(165,134,F[c].minus,U_RED,1);
+    for(int i=0;i<4;i++){ int y=104+i*7; fbText(191,y,L[i],U_WHITE,1); fbRect(191,y+5,38,1,U_DARK); fbRect(191,y+5,st[i],1,BC[i]); fbNum(230,y,st[i],BC[i]); }
+    int cx=181, cy=117, R=8;                   // Netzdiagramm
+    int up=st[0]*R/38, ri=st[1]*R/38, dn=st[2]*R/38, le=st[3]*R/38;
+    for(int dy=-R;dy<=R;dy++) for(int dx=-R;dx<=R;dx++){
+        int a=iabs(dx),b=iabs(dy), rx=dx>0?ri:le, ry=dy>0?dn:up;
+        if(a+b==R||a+b==R/2||((!a||!b)&&a+b<R)) fbSet(cx+dx,cy+dy,U_GRID);
+        if(rx&&ry&&a*ry+b*rx<=rx*ry) fbSet(cx+dx,cy+dy,(a*ry+b*rx>rx*ry-rx)?U_GREEN:U_DGREEN); }
+    fbText(172,133,"+",U_GREEN,1); fbText(175,133,F[c].plus,U_GREEN,1);
+    fbText(172,139,"-",U_RED,1); fbText(175,139,F[c].minus,U_RED,1);
 }
 static void drawOptions(void){
     fbRect(28,44,184,76,U_ORANGE); fbRect(30,46,180,72,U_PANEL);
@@ -984,19 +1045,18 @@ static void drawOptions(void){
     fbText(70,108,"B: SCHLIESSEN",U_GREY,1);
 }
 static void showSelect(void){
-    const u32* s=(const u32*)(UI+384+pick*38400); vu32* d=(vu32*)VRAM; for(int i=0;i<9600;i++) d[i]=s[i];
+    const u32* s=(const u32*)(UI+U_BASE+pick*38400); vu32* d=(vu32*)VRAM; for(int i=0;i<9600;i++) d[i]=s[i];
     drawHeads(); if(pick) loadFrame(0,sel[0],0); drawPanel(); if(opt) drawOptions();
 }
-static void cursorTiles(void){           // Rahmen 22x24 in einem 32x32 Sprite
-    vu32* d=(vu32*)(VRAM+0x10000+400*32);
-    for(int t=0;t<16;t++) for(int y=0;y<8;y++){ u32 v=0; for(int x=0;x<8;x++){ int px=(t%4)*8+x, py=(t/4)*8+y;
-        if(px<22&&py<24&&(px<2||py<2||px>19||py>21)) v|=1u<<(4*x); } d[t*8+y]=v; }
+static void cursorTiles(void){            // Rahmen mit P1 (Kacheln 400) und CPU (416)
+    copy32(400,(const unsigned int*)(UI+U_CUR),256);
 }
 static void drawSelect(void){
     if(opt) return;
-    for(int k=pick;k>=0;k--){ palColor(6+k,1,k?C(8,20,31):((stateT&8)?C(31,31,0):C(31,8,4)));
-        obj(1+(sel[k]%COLS)*22,16+(sel[k]/COLS)*26,2,400,6+k,0,0); }
-    if(isOpen(sel[pick])) charObj(166,8,pick,0);
+    for(int k=pick;k>=0;k--){ int blink=(stateT&8)&&k==pick;
+        palColor(6+k,1,k?C(6,16,31):C(31,8,3)); palColor(6+k,2,blink?C(31,31,8):(k?C(14,24,31):C(31,19,4))); palColor(6+k,3,C(31,31,31));
+        obj(slotX(sel[k])-4,slotY(sel[k])-6,2,400+k*16,6+k,0,0); }
+    if(isOpen(sel[pick])) charObj(173,21,pick,0);
 }
 static void enterSelect(void){
     state=ST_SELECT; pick=0; opt=0; REG(0x00)=0x80;
@@ -1029,27 +1089,63 @@ static void selectStep(int down){
     }
     drawSelect();
 }
+// ---------- Galerie ----------
+#define NTROPHY (NCHARS+NBOSS)
+static int hasTrophy(int i){ return (troph[i>>3]>>(i&7))&1; }
+static const char* trophyName(int i){ return i<NCHARS?F[i].name:BNAME[i-NCHARS]; }
+static void galItem(int i,int on){
+    int x=4+(i%8)*20, y=20+(i/8)*20;
+    restore(UI+U_GBASE,x,y,x+20,y+20);
+    if(hasTrophy(i)) fbImg(x+1,y+1,UI+U_GSM+i*324,18,18); else { fbRect(x+8,y+5,5,2,U_GRID); fbRect(x+12,y+7,2,3,U_GRID); fbRect(x+9,y+10,4,2,U_GRID); fbRect(x+9,y+12,2,2,U_GRID); fbRect(x+9,y+15,2,2,U_GRID); }
+    if(on){ fbRect(x,y,20,1,U_ORANGE); fbRect(x,y+19,20,1,U_ORANGE); fbRect(x,y,1,20,U_ORANGE); fbRect(x+19,y,1,20,U_ORANGE); }
+}
+static void galPanel(void){
+    restore(UI+U_GBASE,166,16,240,146);
+    int have=hasTrophy(gal), n=0; for(int i=0;i<NTROPHY;i++) n+=hasTrophy(i);
+    if(have){ fbImg(170,34,UI+U_GBIG+gal*4096,64,64); const char* t=trophyName(gal); fbText(202-slen(t)*4+1,106,t,U_YELLOW,2); }
+    else { fbRect(170,34,64,64,U_DARK); fbText(196,58,"-",U_GREY,4); fbText(181,108,"GESPERRT",U_RED,1); }
+    fbText(178,124,"GESAMMELT",U_GREY,1); char b[6]={'0'+n/10,'0'+n%10,'/','4','4',0}; fbText(192,133,b,U_WHITE,1);
+}
+static void enterGallery(void){
+    state=ST_GALLERY; gal=0; REG(0x00)=0x80;
+    const u16* up=(const u16*)(UI+U_GPAL); vu16* bp=(vu16*)PAL; for(int i=0;i<192;i++) bp[i]=up[i];
+    vu16* map=(vu16*)(VRAM+0xE000); for(int i=0;i<2048;i++) map[i]=0;
+    for(int y=0;y<20;y++) for(int x=0;x<30;x++) map[y*32+x]=y*30+x;
+    const u32* s=(const u32*)(UI+U_GBASE); vu32* d=(vu32*)VRAM; for(int i=0;i<9600;i++) d[i]=s[i];
+    cls(); REG(0x14)=0; REG(0x16)=0; for(int i=0;i<NTROPHY;i++) galItem(i,i==0); galPanel(); REG(0x00)=0x1000|0x40|0x200;
+}
+static void galleryStep(int down){
+    int s=gal;
+    if(down&K_LEFT) s=(s+NTROPHY-1)%NTROPHY; if(down&K_RIGHT) s=(s+1)%NTROPHY;
+    if(down&K_UP) s=(s>=8)?s-8:s; if(down&K_DOWN) s=(s+8<NTROPHY)?s+8:s;
+    if(s!=gal){ galItem(gal,0); gal=s; galItem(gal,1); galPanel(); sfx(0x3100,0x14); }
+    if(down&K_B){ state=ST_MENU; showMenu(); }
+}
 
 static void frame(int held,int down){
     stateT++;
     if(state==ST_MENU){
-        if(down&K_UP){ cursor=(cursor+5)%6; showMenu(); }
-        if(down&K_DOWN){ cursor=(cursor+1)%6; showMenu(); }
+        if(down&K_UP){ cursor=(cursor+6)%7; showMenu(); }
+        if(down&K_DOWN){ cursor=(cursor+1)%7; showMenu(); }
         if(down&(K_LEFT|K_RIGHT|K_A)){
             int s=(down&K_LEFT)?-1:1;
-            if(cursor==3){ mode^=1; showMenu(); } else if(cursor==4){ level=(level+s+3)%3; showMenu(); }
-            else if(cursor==5){ bigger^=1; showMenu(); }
+            if(cursor==4){ mode^=1; showMenu(); } else if(cursor==5){ level=(level+s+3)%3; showMenu(); }
+            else if(cursor==6){ bigger^=1; showMenu(); }
+            else if(cursor==3){ if(down&K_A){ enterGallery(); return; } }
             else if(down&K_A){ gameMode=cursor; enterSelect(); return; }
         }
         if((down&K_START) && cursor<3){ gameMode=cursor; enterSelect(); return; }
     } else if(state==ST_SELECT){
         selectStep(down);
+    } else if(state==ST_GALLERY){
+        galleryStep(down);
     } else if(state==ST_STAGE){
         static const signed char NX[4][5]={{4,0,4,2,1},{1,4,3,4,0},{2,3,0,1,0},{2,3,0,1,4}};  // links,rechts,hoch,runter
         int s=stagePick;
         if(down&K_LEFT) s=NX[0][s]; if(down&K_RIGHT) s=NX[1][s]; if(down&K_UP) s=NX[2][s]; if(down&K_DOWN) s=NX[3][s];
         if(s!=stagePick){ stagePick=s; sfx(0x3100,0x14); showStage(); }
-        if(down&K_B){ enterSelect(); return; }
+        if(down&(K_L|K_R)){ musicStop(); snd=(snd+((down&K_R)?1:7))%8; musicPos=0; musicStart(); showStage(); }
+        if(down&K_B){ musicStop(); enterSelect(); return; }
         if(down&(K_A|K_START)){ enterVS(); return; }
         drawStage();
     } else if(state==ST_CHALLENGER){
@@ -1066,7 +1162,7 @@ static void frame(int held,int down){
         if(stateT>170 || (stateT>30 && (down&(K_A|K_START)))){ setupFight(); return; }
     } else if(state==ST_ADVEND){
         portrait(56,14,0,0);
-        ctext(1,"ABENTEUER GESCHAFFT!",(stateT&16)?YELLOW:WHITE); ctext(3,F[sel[0]].name,WHITE);
+        ctext(1,"ABENTEUER GESCHAFFT!",(stateT&16)?YELLOW:WHITE); ctext(3,F[sel[0]].name,WHITE); if(newTroph) ctext(19,"NEUE TROPHAEEN IN DER GALERIE!",YELLOW);
         if(stateT>90){ ctext(17,"A DRUECKEN",WHITE); if(down&(K_A|K_START)){ adv=0;
             if(!cheat && level>=1 && nextLocked()>=0){ enterChallenger(); return; }
             state=ST_MENU; showMenu(); } }
@@ -1089,7 +1185,7 @@ static void frame(int held,int down){
         }
         hud(); drawFight();
         int end=0;
-        if(B.on){ if(P[0].stocks<=0){ winner=1; end=1; } else if(B.hp<=0 && !B.dead){ musicStop(); B.on=0; state=ST_ADVEND; stateT=0; cls(); nobj=0; REG(0x00)=0x1000|0x40|0x100|0x400; REG(0x18)=0; REG(0x1A)=0; backdrop(0); loadPortrait(0,sel[0],1,0,col[0]); thud(0x0017,0x600); return; } }
+        if(B.on){ if(P[0].stocks<=0){ winner=1; end=1; } else if(B.hp<=0 && !B.dead){ newTroph=0; if(!cheat){ giveTrophy(sel[0]); giveTrophy(NCHARS+B.id); saveTroph(); } musicStop(); B.on=0; state=ST_ADVEND; stateT=0; cls(); nobj=0; REG(0x00)=0x1000|0x40|0x100|0x400; REG(0x18)=0; REG(0x1A)=0; backdrop(0); loadPortrait(0,sel[0],1,0,col[0]); thud(0x0017,0x600); return; } }
         else if(fightMode==0||sudden){ for(int i=0;i<2;i++) if(P[i].stocks<=0){ winner=i^1; end=1; } }
         else if(timeLeft<=0){
             if(P[0].score==P[1].score){ sudden=1; startFight(); return; }

@@ -1,5 +1,5 @@
 // Automatisch erzeugt aus deinen Bildern
-#define NCHARS 32
+#define NCHARS 35
 #define ANIMC 31
 #define NPOSES 12
 #define NSTAGES 4
